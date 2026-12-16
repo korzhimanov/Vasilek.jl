@@ -2,7 +2,7 @@ using Vasilek
 using Vasilek: StrangSplitting
 using Vasilek.StrangSplitting: strang_step!, Collide
 using Vasilek.Advection: nsubsteps, substep_bound
-using Vasilek.Grids: spacing
+using Vasilek.Grids: grid, spacing
 using FFTW
 using LinearAlgebra: mul!
 
@@ -287,29 +287,30 @@ end
 
     @testset "OnGrid refuses a grid its scheme cannot take" begin
         # A scheme that takes a Courant number on a non-uniform grid would take
-        # one of its spacings and be wrong by the ratio between them. A vector
-        # is the grid's nodes.
-        @test_throws ArgumentError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])
+        # one of its spacings and be wrong by the ratio between them. `OnGrid`
+        # takes a grid or a range, not a vector: a vector goes through `grid`.
+        @test_throws MethodError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])
+        @test_throws ArgumentError OnGrid(Upwind(), grid([0.0, 1.0, 3.0, 4.0]))
         message = try
-            OnGrid(LaxWendroff(), [0.0, 1.0, 3.0, 4.0])
+            OnGrid(LaxWendroff(), grid([0.0, 1.0, 3.0, 4.0]))
             ""
         catch err
             sprint(showerror, err)
         end
         @test occursin("LaxWendroff", message) && occursin("PFCNonUniform", message)
-        # Cell widths, which a vector was until 0.2, are not nodes: a uniform
-        # grid's do not increase, and are refused as such. A graded grid's do,
-        # and no check tells them from nodes.
+        # Cell widths, which `OnGrid` took until 0.2, are not nodes: a uniform
+        # grid's do not increase, and `grid` refuses them as such. A graded
+        # grid's do, and no check tells them from nodes.
         message = try
-            OnGrid(Upwind(), fill(0.5, 8))
+            grid(fill(0.5, 8))
             ""
         catch err
             sprint(showerror, err)
         end
         @test occursin("nodes", message) && occursin("widths", message)
-        @test_throws ArgumentError OnGrid(Upwind(), [1.0, 2.0, 1.0, 1.0])
-        @test spacing(OnGrid(Upwind(), [0.0, 1.0, 2.0 + 1e-14, 3.0]).grid) == 1.0  # uniform to rounding
-        @test_throws ArgumentError OnGrid(Upwind(), [0.0, 1.0, 2.0 + 1e-9, 3.0])
+        @test_throws ArgumentError grid([1.0, 2.0, 1.0, 1.0])
+        @test spacing(OnGrid(Upwind(), grid([0.0, 1.0, 2.0 + 1e-14, 3.0])).grid) == 1.0  # uniform to rounding
+        @test_throws ArgumentError OnGrid(Upwind(), grid([0.0, 1.0, 2.0 + 1e-9, 3.0]))
         # Rounding is 1e-10 of the spacing or 8 ulps of the largest node in the
         # nodes' own type, `grid`'s rule: a spacing carries the coordinates'
         # rounding, not its own. At `1e-12` of the spacing the Float32 grid
@@ -320,31 +321,32 @@ end
         cw = Vasilek.Grids.cell_widths
         x₃₂ = Float32.(collect(range(π/8; step = π/8, length = 64)))
         @test maximum(cw(x₃₂)) != minimum(cw(x₃₂))
-        @test spacing(OnGrid(Upwind(), x₃₂).grid) === x₃₂[2] - x₃₂[1]
+        @test spacing(OnGrid(Upwind(), grid(x₃₂)).grid) === x₃₂[2] - x₃₂[1]
         far = collect(1e6 .+ (0:63)*0.1)
-        @test spacing(OnGrid(LaxWendroff(), far).grid) === far[2] - far[1]
-        let og = OnGrid(Upwind(), far)
-            @test OnGrid(og, far) === og
+        @test spacing(OnGrid(LaxWendroff(), grid(far)).grid) === far[2] - far[1]
+        let og = OnGrid(Upwind(), grid(far))
+            @test OnGrid(og, grid(far)) === og
             # the spacing written, to the nodes' rounding: the first difference is
             # 2.3e-10 of it apart
             @test OnGrid(og, 0.1, 64) === og
             @test_throws ArgumentError OnGrid(og, 0.1*(1 + 1e-6), 64)
+            @test_throws MethodError OnGrid(og, far)
         end
         # An OnGrid on a Float32 spacing is the same grid in Float64, to 4 ulps
         # of Float32: it was refused at the coordinates' rounding alone.
         let xs = collect(range(π/8; step = π/8, length = 32))
             og = OnGrid(Upwind(), Float32(xs[2] - xs[1]), 32)
-            @test OnGrid(og, xs) === og
-            @test_throws ArgumentError OnGrid(og, 1.001 .* xs)
+            @test OnGrid(og, grid(xs)) === og
+            @test_throws ArgumentError OnGrid(og, grid(1.001 .* xs))
         end
         # Past 0.5% of a cell a grid is not uniform, whatever its rounding: 8
         # ulps of a Float16 grid's largest node are 16% of a cell, and one whose
         # cells differ by 12% ran `Upwind` at one Courant number. Exactly
         # representable, a Float16 grid is uniform.
         σ = range(-1, 1; length = 41)
-        @test_throws ArgumentError OnGrid(Upwind(), Float16.(@. 4sinh(0.5σ)/sinh(0.5)))
-        @test_throws ArgumentError OnGrid(Upwind(), Float16.(collect(-4.0:0.2:4.0)))
-        @test spacing(OnGrid(Upwind(), Float16.(collect(-4.0:0.25:4.0))).grid) === Float16(0.25)
+        @test_throws ArgumentError OnGrid(Upwind(), grid(Float16.(@. 4sinh(0.5σ)/sinh(0.5))))
+        @test_throws ArgumentError OnGrid(Upwind(), grid(Float16.(collect(-4.0:0.2:4.0))))
+        @test spacing(OnGrid(Upwind(), grid(Float16.(collect(-4.0:0.25:4.0)))).grid) === Float16(0.25)
         # A PFCNonUniform carries its widths, and goes on a grid whose cells are
         # they. A Float32 one built from a Float64 grid's widths holds them
         # rounded, and takes that grid, to 4 ulps of Float32: at `1e-12` it was
@@ -352,7 +354,7 @@ end
         p₃₂ = PFCNonUniform{Float32, true}(fill(0.05, 8), fill(2.0, 8), 0.05, 0.0, 1.0)
         @test substep_bound(OnGrid(p₃₂, 0.05, 8)) === 0.05f0
         @test_throws ArgumentError OnGrid(p₃₂, 0.05 + 1e-6, 8)
-        @test OnGrid(PFCNonUniform(cw(far); fmin = 0, fmax = 1), far) isa OnGrid
+        @test OnGrid(PFCNonUniform(cw(far); fmin = 0, fmax = 1), grid(far)) isa OnGrid
         Δz = [0.5 + 0.3sin(2π*i/16) for i in 1:16]
         p = PFCNonUniform(Δz; fmin = 0.0, fmax = 1.0)
         @test OnGrid(p).grid.widths === p.Δx                         # its own, shared
@@ -362,11 +364,12 @@ end
         @test_throws DimensionMismatch OnGrid(p, NonUniformGrid(; widths = Δz[1:end-1]))
         @test_throws ArgumentError OnGrid(p, 0.5, 16)                # a uniform grid is not its
         z = cumsum(Δz)
-        @test OnGrid(PFCNonUniform(cw(z); fmin = 0.0, fmax = 1.0), z) isa OnGrid    # its nodes
+        @test OnGrid(PFCNonUniform(cw(z); fmin = 0.0, fmax = 1.0), grid(z)) isa OnGrid    # its nodes
         # Already on a grid: kept on that grid, refused on another.
         og = OnGrid(Upwind(), 0.5, 8)
         @test OnGrid(og, UniformGrid(0.5, 8)) === og
-        @test OnGrid(og, collect(0.5:0.5:4.0)) === og
+        @test OnGrid(og, 0.5:0.5:4.0) === og
+        @test OnGrid(og, grid(collect(0.5:0.5:4.0))) === og
         @test OnGrid(og, 0.5, 8) === og
         @test_throws ArgumentError OnGrid(og, 0.25, 8)
         @test_throws ArgumentError OnGrid(og, NonUniformGrid(; widths = fill(0.5, 8)))
@@ -377,10 +380,12 @@ end
         xc = [(j - 0.5)*L/N for j in 1:N]
         og₆ = OnGrid(Upwind(), L/N, N)
         @test xc[2] - xc[1] != L/N
-        @test OnGrid(og₆, xc) === og₆
+        @test OnGrid(og₆, grid(xc)) === og₆
         # No nodes, nodes that do not increase, cells of no positive width.
-        @test_throws ArgumentError OnGrid(Upwind(), Float64[])
-        @test_throws ArgumentError OnGrid(Upwind(), fill(-0.5, 8))
+        @test_throws MethodError OnGrid(Upwind(), Float64[])
+        @test_throws ArgumentError grid(Float64[])
+        @test_throws MethodError OnGrid(Upwind(), fill(-0.5, 8))
+        @test_throws ArgumentError grid(fill(-0.5, 8))
         @test_throws ArgumentError OnGrid(Upwind(), -0.5, 8)
         @test_throws ArgumentError OnGrid(Upwind(), 0.0, 8)
         # The grid's length binds the workspace and the line.

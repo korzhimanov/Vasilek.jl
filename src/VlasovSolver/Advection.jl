@@ -13,7 +13,7 @@ it is written. Boundaries are periodic.
 module Advection
 
 import ..workspace
-using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, widths, narrowest,
+using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, narrowest,
                cell_widths, samecells, _rtol
 
 export AbstractAdvection1D, advect!, workspace,
@@ -346,12 +346,12 @@ Base.@constprop :aggressive function PFCNonUniform(Δx_::AbstractVector{T}; fmin
     return PFCNonUniform{T, checked}(Δx, ξ, minimum(Δx), fmn, fmx)
 end
 
-# On a grid, the widths a run on it sums with (`_reference_widths`): its nodes'
+# On a grid, the widths a run on it sums with (`cell_widths`): its nodes'
 # cell widths where it has nodes, else its own -- `h` in every cell of a
 # `UniformGrid` built from its spacing, where the limiter coefficient is 2 to
 # the bit.
 Base.@constprop :aggressive PFCNonUniform(g::AbstractGrid1D; fmin, fmax, checked::Bool = true) =
-    PFCNonUniform(_reference_widths(g); fmin, fmax, checked)
+    PFCNonUniform(cell_widths(g); fmin, fmax, checked)
 
 function _check_widths(Δx)
     n = length(Δx)
@@ -829,7 +829,7 @@ takes(::PFCNonUniform) = Displacement()
 
 """
     OnGrid(scheme, grid)
-    OnGrid(scheme, nodes)
+    OnGrid(scheme, range)
     OnGrid(scheme, h, n)
     OnGrid(scheme::PFCNonUniform)
 
@@ -845,18 +845,17 @@ argument is always a **displacement**, a length, whatever `scheme` takes
     are the widths it carries, to the rounding [`samecells`](@ref
     Vasilek.Grids.samecells) allows; `OnGrid(p)` is it on its own widths.
 
-The grid is an `AbstractGrid1D`, or anything [`grid`](@ref
-Vasilek.Grids.grid) makes one of: a range, uniform as it stands, or a vector of
-**nodes**, classified there -- not of cell widths, which it was until 0.2.
-Widths that do not increase, as a uniform grid's, are refused as nodes; widths
-that do, as a graded grid's, are nodes like any others, and a grid of them is
-not the grid they are widths of. `(h, n)` is the uniform grid of `n` cells of
-`h`.
+The grid is an `AbstractGrid1D` or a range, uniform as it stands. A vector of
+**nodes** is classified by [`grid`](@ref Vasilek.Grids.grid) and passed as
+`OnGrid(scheme, grid(z))`. `OnGrid` does not classify a vector itself: it was
+given cell widths until 0.2, and a graded grid's widths that increase look like
+nodes. `(h, n)` is the uniform grid of `n` cells of `h`.
 
 An `OnGrid` given again with a grid, `OnGrid(og, g)`, is `og` if `g` has its
 cells -- [`samecells`](@ref Vasilek.Grids.samecells), or for `PFCNonUniform`
 its widths -- and an `ArgumentError` otherwise, a `DimensionMismatch` for a
-`PFCNonUniform` given a grid of another length.
+`PFCNonUniform` given a grid of another length. A range is made into a grid by
+`grid(r)` first.
 
 A step wider than a cell -- the narrowest one, for `PFCNonUniform` -- is split
 into the fewest equal sub-steps that fit, [`substeps`](@ref), since `advect!`
@@ -888,7 +887,7 @@ end
 OnGrid(s::AbstractAdvection1D, g::AbstractGrid1D) = OnGrid{typeof(s), typeof(g)}(s, g)
 takes(::OnGrid) = Displacement()
 OnGrid(s::AbstractAdvection1D, h::Real, n::Integer) = OnGrid(s, UniformGrid(h, n))
-OnGrid(s::AbstractAdvection1D, z::AbstractVector) = OnGrid(s, grid(z))
+OnGrid(s::AbstractAdvection1D, r::AbstractRange) = OnGrid(s, grid(r))
 # On the widths it carries, shared rather than copied, and not compared with
 # themselves.
 OnGrid(p::PFCNonUniform{T}) where {T} = OnGrid(p, NonUniformGrid{T, Nothing}(p.Δx, p.Δxmin, nothing))
@@ -900,7 +899,7 @@ OnGrid(p::PFCNonUniform{T}) where {T} = OnGrid(p, NonUniformGrid{T, Nothing}(p.�
 # is the same grid in Float64.
 OnGrid(og::OnGrid, g::AbstractGrid1D) =
     _same_grid(takes(og.scheme), og, g) ? og : _err_regrid(og, g)
-OnGrid(og::OnGrid, z::AbstractVector) = OnGrid(og, grid(z))
+OnGrid(og::OnGrid, r::AbstractRange) = OnGrid(og, grid(r))
 
 _check_on(::Courant, s, ::UniformGrid) = nothing
 _check_on(::Courant, s, g::NonUniformGrid) = throw(ArgumentError(
@@ -931,16 +930,11 @@ function _same_widths(p::PFCNonUniform, g::AbstractGrid1D)
     length(p.Δx) == length(g) || throw(DimensionMismatch(
         "PFCNonUniform has $(length(p.Δx)) cells, the grid $(length(g))"))
     rtol = max(_rtol(eltype(p.Δx)), _rtol(eltype(typeof(g))))
-    all(isapprox(d, w; rtol) for (d, w) in zip(p.Δx, _reference_widths(g))) ||
+    all(isapprox(d, w; rtol) for (d, w) in zip(p.Δx, cell_widths(g))) ||
         throw(ArgumentError("PFCNonUniform carries cell widths other than the grid's: " *
                             "it would advect on its own grid while the run sums on this one"))
     return nothing
 end
-
-# The widths a PFCNonUniform on `g` is held to: those of its nodes, as a
-# caller's `PFCNonUniform(cell_widths(nodes))` has them, where it has nodes.
-_reference_widths(g::UniformGrid) = hasnodes(g) ? cell_widths(g.nodes) : widths(g)
-_reference_widths(g::NonUniformGrid) = g.widths
 
 """
     OnGridWorkspace

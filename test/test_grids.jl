@@ -26,9 +26,10 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test spacing(grid(-4.0:0.2:4.0)) === 0.2
         @test spacing(grid(collect(-4.0:0.2:4.0))) === 0.20000000000000018
         @test_throws ArgumentError grid(10.0:-1.0:1.0)     # nodes have to increase
-        # A range's nodes are where the run samples its data, and are held to
-        # the cap as a vector's are: a Float16 range over [−4, 4] rounds its
-        # nodes by 1% of a cell, and is not uniform, whatever its step.
+        # A range's nodes are where the run takes its cell widths, its default
+        # ions and its modes, and are held to the cap as a vector's are: a
+        # Float16 range over [−4, 4] rounds its nodes by 1% of a cell, and is
+        # not uniform, whatever its step.
         r16 = range(Float16(-4), Float16(4); length = 41)
         @test grid(r16) isa NonUniformGrid{Float16}
         @test_throws ArgumentError UniformGrid(r16)
@@ -131,6 +132,20 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test_throws ArgumentError UniformGrid{Float64, Vector{Float64}}(0.1, 3, [0.0, 0.2, 0.1])
         @test_throws ArgumentError NonUniformGrid{Float32, Nothing}([1e-50, 1.0], 1e-50, nothing)
         @test_throws ArgumentError NonUniformGrid{Float64, Vector{Float64}}([1.0, 1.0], 1.0, [1.0, 1.0])
+        # With nodes, the parametric constructors enforce the invariant too:
+        # `h` has to be their spacing, and a non-uniform grid's widths have to
+        # be their cell widths.
+        @test UniformGrid{Float64, Vector{Float64}}(1.0, 4, [0.0, 1.0, 2.0, 3.0]) isa UniformGrid
+        @test_throws ArgumentError UniformGrid{Float64, Vector{Float64}}(0.5, 4, [0.0, 1.0, 2.0, 3.0])
+        @test_throws ArgumentError UniformGrid{Float64, Vector{Float64}}(1.0, 4, [0.0, 1.0, 2.0, 3.5])
+        @test_throws ArgumentError NonUniformGrid{Float64, Vector{Float64}}(
+            [1.0, 1.0, 1.0, 1.0], 1.0, [0.0, 1.0, 3.0, 4.0])
+        # Mixed precision is compared in the coarser type, as `samecells` does.
+        x64 = collect(0:0.1:1.5)
+        gmix = UniformGrid(0.1f0, x64)
+        @test spacing(gmix) === Float64(0.1f0) && nodes(gmix) == x64
+        @test samecells(UniformGrid(0.1f0, length(x64)), grid(x64))
+        @test OnGrid(OnGrid(Upwind(), 0.1f0, length(x64)), grid(x64)) isa OnGrid
         # A non-uniform grid has widths, the narrowest, and no spacing.
         w = [0.5 + 0.3sin(2π*i/16) for i in 1:16]
         n = NonUniformGrid(; widths = w)
@@ -144,6 +159,15 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         # `cell_widths` moved here, and the driver's module still exports it.
         @test Vasilek.VlasovPoisson1D1V.cell_widths === cell_widths
         @test cell_widths(Float32[0, 1, 3, 4]) == Float32[1, 1.5, 1.5, 1]
+        # Of a grid with nodes, `cell_widths` returns the nodes' cell widths,
+        # the same widths a run sums with and `PFCNonUniform(cell_widths(g))`
+        # carries; `widths` stays the widths implied by the spacing.
+        x32 = Float32.(collect(range(-10π; step = 20π/64, length = 64)))
+        g32 = grid(x32)
+        @test cell_widths(g32) == cell_widths(nodes(g32))
+        @test widths(g32) == fill(spacing(g32), length(g32))
+        @test OnGrid(PFCNonUniform(cell_widths(g32); fmin = 0.0, fmax = 1.0), g32) isa OnGrid
+        @test OnGrid(PFCNonUniform(g32; fmin = 0.0, fmax = 1.0), g32) isa OnGrid
         @test occursin("h = 0.1", sprint(show, g)) && occursin("NonUniformGrid", sprint(show, n))
     end
 
@@ -167,7 +191,7 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
             x₃₂ = Float32.(collect(range(-L/2; step = L/N, length = N)))
             @test samecells(grid(x₃₂), UniformGrid(L/N, N))
             og = OnGrid(Upwind(), L/N, N)
-            @test OnGrid(og, x₃₂) === og
+            @test OnGrid(og, grid(x₃₂)) === og
         end
         w = [0.5 + 0.3sin(2π*i/16) for i in 1:16]
         @test samecells(NonUniformGrid(; widths = w), NonUniformGrid(; widths = w .* (1 + 1e-13)))
@@ -192,8 +216,8 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         # run that summed on other widths than it advected on.
         far = collect(1e6 .+ (0:63)*0.1)
         p = PFCNonUniform(cell_widths(far) .* (1 + 1e-10); fmin = 0.0, fmax = 1.0)
-        @test_throws ArgumentError OnGrid(p, far)
-        @test OnGrid(PFCNonUniform(cell_widths(far); fmin = 0.0, fmax = 1.0), far) isa OnGrid
+        @test_throws ArgumentError OnGrid(p, grid(far))
+        @test OnGrid(PFCNonUniform(cell_widths(far); fmin = 0.0, fmax = 1.0), grid(far)) isa OnGrid
         n = 64
         src = [1.0 + 0.5sin(2π*i/n) for i in 1:n]
         x = collect(range(0.1; step = 0.1, length = n))
@@ -228,6 +252,12 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test substep_bound(OnGrid(Upwind(), 0.1, n)) === 0.1
         p = PFCNonUniform(stretched; fmin = 0.0, fmax = 2.0)
         @test substep_bound(OnGrid(p)) === p.Δxmin === minimum(stretched)
+        # A workspace's default type follows the grid, not a narrower scheme.
+        let g = grid(collect(range(0.1; step = 0.1, length = 8)))
+            p32 = PFCNonUniform(Float32.(cell_widths(g)); fmin = 0, fmax = 1)
+            og = OnGrid(p32, g)
+            @test eltype(workspace(og, 8).buffer) === Float64
+        end
     end
 
     @testset "a PFCNonUniform on a uniform grid steps by its own narrowest width" begin
@@ -241,7 +271,7 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test minimum(p.Δx) < h
         src = [0.5 + 0.4sin(2π*i/32) for i in 1:32]
         @test_throws DomainError advect!(similar(src), src, p, h, workspace(p, 32))
-        og = OnGrid(p, x)
+        og = OnGrid(p, grid(x))
         @test og.grid isa UniformGrid && substep_bound(og) === p.Δxmin < spacing(og.grid)
         @test nsubsteps(og, 2h) == 3
         @test all(isfinite, advect!(similar(src), src, og, 2h, workspace(og, 32)))

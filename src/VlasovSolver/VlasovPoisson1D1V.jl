@@ -193,8 +193,8 @@ Strang-split electrostatic Vlasov–Poisson for electrons over fixed ions, from
     [`Vasilek.Grids`](@ref Vasilek.Grids), ranges, or vectors of nodes, which
     [`grid`](@ref Vasilek.Grids.grid) classifies. `x` is periodic and has to
     be uniform, for the field solve; `v` may be either, and a scheme that takes
-    a Courant number is refused on a non-uniform one. Both need their nodes,
-    where `f₀`, the ions and the modes are sampled.
+    a Courant number is refused on a non-uniform one. Both need their nodes
+    for the cell widths, the default ions and the modes.
   * `t`: at least two times; steps may differ.
   * `scheme_x`, `scheme_v`: advection schemes, or functions of the starting `f`
     that return one. Both default to `PFCNonUniform` on their grid, in Float64
@@ -532,10 +532,11 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     return Problem(x, v, gx, gv, Δx, Δv, ions, ox, ov, collisions, modes), state, hist
 end
 
-# The nodes the driver samples `f₀`, the ions and the modes at.
+# The nodes the driver takes the cell widths, the default ions and the modes at.
 _nodes(g::AbstractGrid1D, name) = hasnodes(g) ? g.nodes : throw(ArgumentError(
-    "vlasov_poisson samples f₀, the ions and the modes at the nodes of $name, and $g " *
-    "has none: build it from them, as a range, a vector or UniformGrid(h, nodes)"))
+    "vlasov_poisson needs the nodes of $name for the cell widths, the default ions " *
+    "and the modes, and $g has none: build it from them, as a range, a vector or " *
+    "UniformGrid(h, nodes)"))
 
 """
     step!(state, prob, Δt)

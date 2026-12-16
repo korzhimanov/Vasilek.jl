@@ -3,6 +3,7 @@
 
 using Vasilek.VlasovPoisson1D1V: cell_widths
 using Vasilek.Advection: substeps
+using Vasilek.Grids: grid
 
 @testset "vlasov_poisson is the package's" begin
     @test isdefined(Vasilek, :vlasov_poisson)
@@ -30,7 +31,8 @@ using Vasilek.Advection: substeps
     ref = advect!(similar(col), col, Upwind(), 0.25)
     og = OnGrid(Upwind(), 2.0, 32)
     @test advect!(similar(col), col, og, 0.5, workspace(og, 32)) == ref
-    @test_throws ArgumentError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])    # nodes, not uniform
+    @test_throws MethodError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])    # a vector goes through grid
+    @test_throws ArgumentError OnGrid(Upwind(), grid([0.0, 1.0, 3.0, 4.0]))  # nodes, not uniform
     @test substeps(2.5, 1.0) == 3
     # An OnGrid given to the driver is kept on its grid to rounding. On cell
     # centres `L/N` and the nodes' spacing differ in the last bit, which an
@@ -739,7 +741,7 @@ end
     @test prob.ov.scheme.fmax == Float32(M, RoundUp) && prob.ov.scheme.fmin == 0
     dips = [abs(u) ≤ 2 ? M*(1 - 1e-3*(1 + sin(7.3y + 3.1u))/2*isodd(round(Int, 5u))) : 0.0
             for u in v, y in x]
-    for given in (pfc32, f -> OnGrid(pfc32(f), x))    # and through an OnGrid
+    for given in (pfc32, f -> OnGrid(pfc32(f), grid(x)))    # and through an OnGrid
         r = vlasov_poisson(x, v, dips, collect(0.0:0.25:5.0); scheme_x = given,
                            nᵢ = vec(sum(dips .* Δv, dims = 1)), invariants = true)
         @test maximum(r.fmax) ≤ Float32(M, RoundUp) && minimum(r.fmin) ≥ 0
@@ -817,8 +819,8 @@ using Vasilek.Grids: grid
     prob, = setup(xr, NonUniformGrid(v), f(x, v), t)
     @test prob.gx isa UniformGrid{Float64} && prob.gv isa NonUniformGrid{Float64}
     @test prob.x == x && prob.v == v
-    # A grid without nodes is no driver's: it samples f₀, the ions and the
-    # modes at them.
+    # A grid without nodes is no driver's: it needs the nodes for the cell
+    # widths, the default ions and the modes.
     @test_throws ArgumentError vlasov_poisson(x, UniformGrid(0.2, 41), f(x, v), t)
     @test_throws ArgumentError vlasov_poisson(UniformGrid(x[2] - x[1], Nx), v, f(x, v), t)
     # A stretched x is the field solve's refusal under any scheme_x; it was
