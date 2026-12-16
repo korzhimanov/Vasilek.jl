@@ -847,9 +847,10 @@ argument is always a **displacement**, a length, whatever `scheme` takes
 
 The grid is an `AbstractGrid1D` or a range, uniform as it stands. A vector of
 **nodes** is classified by [`grid`](@ref Vasilek.Grids.grid) and passed as
-`OnGrid(scheme, grid(z))`. `OnGrid` does not classify a vector itself: it was
-given cell widths until 0.2, and a graded grid's widths that increase look like
-nodes. `(h, n)` is the uniform grid of `n` cells of `h`.
+`OnGrid(scheme, grid(z))`. A vector given straight to `OnGrid` is an
+`ArgumentError` that names `grid(z)` and `NonUniformGrid(; widths)`: `OnGrid`
+was given cell widths until 0.2, and a graded grid's widths that increase look
+like nodes. `(h, n)` is the uniform grid of `n` cells of `h`.
 
 An `OnGrid` given again with a grid, `OnGrid(og, g)`, is `og` if `g` has its
 cells -- [`samecells`](@ref Vasilek.Grids.samecells), or for `PFCNonUniform`
@@ -900,6 +901,13 @@ OnGrid(p::PFCNonUniform{T}) where {T} = OnGrid(p, NonUniformGrid{T, Nothing}(p.Î
 OnGrid(og::OnGrid, g::AbstractGrid1D) =
     _same_grid(takes(og.scheme), og, g) ? og : _err_regrid(og, g)
 OnGrid(og::OnGrid, r::AbstractRange) = OnGrid(og, grid(r))
+
+# A vector is neither the grid nor its widths: say how to pass it.
+@noinline _err_vector_on_grid() = throw(ArgumentError(
+    "OnGrid takes a grid or a range, not a vector: for nodes pass grid(z), " *
+    "for non-uniform widths pass NonUniformGrid(; widths = z)"))
+OnGrid(::AbstractAdvection1D, ::AbstractVector) = _err_vector_on_grid()
+OnGrid(::OnGrid, ::AbstractVector) = _err_vector_on_grid()
 
 _check_on(::Courant, s, ::UniformGrid) = nothing
 _check_on(::Courant, s, g::NonUniformGrid) = throw(ArgumentError(

@@ -31,7 +31,7 @@ using Vasilek.Grids: grid
     ref = advect!(similar(col), col, Upwind(), 0.25)
     og = OnGrid(Upwind(), 2.0, 32)
     @test advect!(similar(col), col, og, 0.5, workspace(og, 32)) == ref
-    @test_throws MethodError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])    # a vector goes through grid
+    @test_throws ArgumentError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])    # a vector goes through grid
     @test_throws ArgumentError OnGrid(Upwind(), grid([0.0, 1.0, 3.0, 4.0]))  # nodes, not uniform
     @test substeps(2.5, 1.0) == 3
     # An OnGrid given to the driver is kept on its grid to rounding. On cell

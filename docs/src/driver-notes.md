@@ -164,7 +164,8 @@ classified by `grid` and passed as `OnGrid(scheme, grid(z))`. Until 0.2
 `OnGrid` took cell widths: widths that do not increase, a uniform grid's among
 them, are refused by `grid` as nodes, and widths that increase, as a graded
 grid's may, are nodes to `grid`, and no check tells them from nodes. Passing a
-vector straight to `OnGrid` is a `MethodError`.
+vector straight to `OnGrid` is an `ArgumentError` that names `grid(z)` and
+`NonUniformGrid(; widths)`.
 On grids of nodes that
 `OnGrid` refused at 1e-12, with `scheme_x = Upwind()` on the Landau run of
 `test/test_driver.jl`, against the Float64 run on `x`, as fractions of the peak

@@ -64,10 +64,11 @@ struct UniformGrid{T<:AbstractFloat, X<:Union{Nothing, Vector{T}}} <: AbstractGr
     nodes::X
     # Every UniformGrid is built through here, and checked in `T`, as it holds
     # its spacing and nodes: a spacing can round to zero in `T`, nodes to equal
-    # ones. With nodes, `h` has to be their spacing to rounding: the field
-    # solve and the Courant numbers take `h`, the sums take the nodes. `rtol`
-    # lets `UniformGrid(h, nodes)` compare in the coarser of the two types.
-    function UniformGrid{T,X}(h, n, nodes; rtol = _rtol(T)) where {T<:AbstractFloat, X<:Union{Nothing, Vector{T}}}
+    # ones. With nodes, `h` has to be their spacing to rounding in the coarser
+    # of the two types: the field solve and the Courant numbers take `h`, the
+    # sums take the nodes. The nodes are classified in their source type, so
+    # Rational stays exact, and then checked again in `T` after conversion.
+    function UniformGrid{T,X}(h, n, nodes) where {T<:AbstractFloat, X<:Union{Nothing, Vector{T}}}
         h_in = h
         h = T(h)
         isfinite(h) && h > 0 || throw(ArgumentError(
@@ -80,9 +81,12 @@ struct UniformGrid{T<:AbstractFloat, X<:Union{Nothing, Vector{T}}} <: AbstractGr
             hz, j = _uniform_spacing(nodes)
             j == 0 || _err_nonuniform(nodes, hz, j)
             m = _mean_spacing(nodes)
+            rtol = max(_rtol(float(typeof(h_in))), _rtol(float(eltype(nodes))))
             _same_width(h, m, rtol, maximum(abs, nodes)) ||
                 _err_spacing(h_in, m, typeof(h_in), typeof(m))
-            nodes = convert(Vector{T}, nodes)
+            converted = convert(Vector{T}, nodes)
+            nodes = converted === nodes ? copy(converted) : converted
+            _check_nodes(nodes)
         end
         return new{T,X}(h, n, nodes)
     end
@@ -107,17 +111,7 @@ function _range_nodes(r::AbstractRange)
 end
 _uniform_range(r, x::Vector{T}) where {T} = UniformGrid{T, Vector{T}}(T(step(r)), length(r), x)
 
-function UniformGrid(h::Real, z::AbstractVector)
-    _check_nodes(z)
-    hz, j = _uniform_spacing(z)
-    j == 0 || _err_nonuniform(z, hz, j)
-    T = float(promote_type(typeof(h), eltype(z)))
-    rtol = max(_rtol(float(typeof(h))), _rtol(float(eltype(z))))
-    m = _mean_spacing(z)
-    _same_width(T(h), m, rtol, maximum(abs, z)) ||
-        _err_spacing(h, m, typeof(h), typeof(m))
-    return _uniform(h, z, rtol)
-end
+UniformGrid(h::Real, z::AbstractVector) = _uniform(h, z)
 
 function UniformGrid(z::AbstractVector)
     _check_nodes(z)
@@ -126,11 +120,10 @@ function UniformGrid(z::AbstractVector)
     return _uniform(h, z)
 end
 
-# Nodes already checked uniform, and their spacing.
-function _uniform(h, z, rtol = nothing)
+# Nodes are checked in the constructor, in their source type and again in `T`.
+function _uniform(h, z)
     T = float(promote_type(typeof(h), eltype(z)))
-    r = rtol === nothing ? _rtol(T) : rtol
-    return UniformGrid{T, Vector{T}}(T(h), length(z), z; rtol = r)
+    return UniformGrid{T, Vector{T}}(h, length(z), z)
 end
 
 @noinline _err_spacing(h, m, Th, Tm) = throw(ArgumentError(

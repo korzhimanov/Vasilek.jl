@@ -140,12 +140,28 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test_throws ArgumentError UniformGrid{Float64, Vector{Float64}}(1.0, 4, [0.0, 1.0, 2.0, 3.5])
         @test_throws ArgumentError NonUniformGrid{Float64, Vector{Float64}}(
             [1.0, 1.0, 1.0, 1.0], 1.0, [0.0, 1.0, 3.0, 4.0])
+        # Nodes that collapse when converted to `T` are refused: the source
+        # type is classified exactly, then the converted nodes are checked.
+        @test_throws ArgumentError grid([1//1, 1 + 1//10^20, 1 + 2//10^20])
+        @test_throws ArgumentError grid([2^60, 2^60 + 1, 2^60 + 2, 2^60 + 3])
+        @test_throws ArgumentError UniformGrid{Float16, Vector{Float16}}(
+            1e-4, 3, [1.0, 1.0001, 1.0002])
         # Mixed precision is compared in the coarser type, as `samecells` does.
         x64 = collect(0:0.1:1.5)
         gmix = UniformGrid(0.1f0, x64)
         @test spacing(gmix) === Float64(0.1f0) && nodes(gmix) == x64
         @test samecells(UniformGrid(0.1f0, length(x64)), grid(x64))
         @test OnGrid(OnGrid(Upwind(), 0.1f0, length(x64)), grid(x64)) isa OnGrid
+        # A grid does not share the caller's node vector: it copies it.
+        for g in (grid(x64), UniformGrid(x64), UniformGrid(0.1, x64))
+            @test nodes(g) == x64 && nodes(g) !== x64
+        end
+        let y = collect(0:0.1:1.0)
+            gy = grid(y)
+            kept = nodes(gy)
+            y[3] = 99.0
+            @test nodes(gy) == kept && nodes(gy) != y
+        end
         # A non-uniform grid has widths, the narrowest, and no spacing.
         w = [0.5 + 0.3sin(2π*i/16) for i in 1:16]
         n = NonUniformGrid(; widths = w)
@@ -168,6 +184,7 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test widths(g32) == fill(spacing(g32), length(g32))
         @test OnGrid(PFCNonUniform(cell_widths(g32); fmin = 0.0, fmax = 1.0), g32) isa OnGrid
         @test OnGrid(PFCNonUniform(g32; fmin = 0.0, fmax = 1.0), g32) isa OnGrid
+        @test nodes(g32) !== x32 && nodes(UniformGrid(spacing(g32), x32)) !== x32
         @test occursin("h = 0.1", sprint(show, g)) && occursin("NonUniformGrid", sprint(show, n))
     end
 

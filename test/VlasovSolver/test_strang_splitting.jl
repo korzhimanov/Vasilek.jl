@@ -289,7 +289,14 @@ end
         # A scheme that takes a Courant number on a non-uniform grid would take
         # one of its spacings and be wrong by the ratio between them. `OnGrid`
         # takes a grid or a range, not a vector: a vector goes through `grid`.
-        @test_throws MethodError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])
+        @test_throws ArgumentError OnGrid(Upwind(), [0.0, 1.0, 3.0, 4.0])
+        message = try
+            OnGrid(Upwind(), [0.1, 0.11, 0.12])
+            ""
+        catch err
+            sprint(showerror, err)
+        end
+        @test occursin("grid(z)", message) && occursin("NonUniformGrid", message)
         @test_throws ArgumentError OnGrid(Upwind(), grid([0.0, 1.0, 3.0, 4.0]))
         message = try
             OnGrid(LaxWendroff(), grid([0.0, 1.0, 3.0, 4.0]))
@@ -330,7 +337,7 @@ end
             # 2.3e-10 of it apart
             @test OnGrid(og, 0.1, 64) === og
             @test_throws ArgumentError OnGrid(og, 0.1*(1 + 1e-6), 64)
-            @test_throws MethodError OnGrid(og, far)
+            @test_throws ArgumentError OnGrid(og, far)
         end
         # An OnGrid on a Float32 spacing is the same grid in Float64, to 4 ulps
         # of Float32: it was refused at the coordinates' rounding alone.
@@ -382,9 +389,9 @@ end
         @test xc[2] - xc[1] != L/N
         @test OnGrid(og₆, grid(xc)) === og₆
         # No nodes, nodes that do not increase, cells of no positive width.
-        @test_throws MethodError OnGrid(Upwind(), Float64[])
+        @test_throws ArgumentError OnGrid(Upwind(), Float64[])
         @test_throws ArgumentError grid(Float64[])
-        @test_throws MethodError OnGrid(Upwind(), fill(-0.5, 8))
+        @test_throws ArgumentError OnGrid(Upwind(), fill(-0.5, 8))
         @test_throws ArgumentError grid(fill(-0.5, 8))
         @test_throws ArgumentError OnGrid(Upwind(), -0.5, 8)
         @test_throws ArgumentError OnGrid(Upwind(), 0.0, 8)

@@ -184,11 +184,12 @@ a range now, and a vector of nodes goes through `grid(z)`:
 | `og.h`, `og.n` | `og.grid`: `spacing(og.grid)`, `length(og.grid)`; `Vasilek.Advection.substep_bound(og)` |
 | `VlasovPoisson1D1V.cell_widths` | `Vasilek.Grids.cell_widths`, still exported where it was |
 
-`OnGrid` no longer takes a vector at all: `OnGrid(s, z)` with a vector is a
-`MethodError`. Pass nodes through `grid(z)`, a uniform spacing as `(h, n)`, and
-any other width vector as `NonUniformGrid(; widths)`. `grid` refuses widths that
-do not increase as such, with a message that says so. Widths that increase, as a
-graded grid's may, are taken for nodes: rewrite every such call.
+`OnGrid` no longer takes a vector at all: `OnGrid(s, z)` with a vector throws
+an `ArgumentError` that names `grid(z)` and `NonUniformGrid(; widths)`. Pass
+nodes through `grid(z)`, a uniform spacing as `(h, n)`, and any other width
+vector as `NonUniformGrid(; widths)`. `grid` refuses widths that do not increase
+as such, with a message that says so. Widths that increase, as a graded grid's
+may, are taken for nodes: rewrite every such call.
 `OnGrid(og, grid)` keeps `og` on a grid with its cells, to the rounding either
 carries, and `OnGrid(og, h, n)` is now one of those rather than an error.
 
