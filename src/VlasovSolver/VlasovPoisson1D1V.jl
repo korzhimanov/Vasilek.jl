@@ -10,7 +10,7 @@ that no user could run a Landau damping problem without copying it.
 """
 module VlasovPoisson1D1V
 
-using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, cell_widths,
+using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, widths, cell_widths,
               _uniform_spacing
 using ..Advection: AbstractAdvection1D, PFCNonUniform, OnGrid, _outward, _roundoff,
                    Upwind, Godunov, PiecewiseConstant, PiecewiseLinear, VanLeer, Superbee,
@@ -195,8 +195,8 @@ Strang-split electrostatic Vlasov–Poisson for electrons over fixed ions, from
     [`Vasilek.Grids`](@ref Vasilek.Grids), ranges, or vectors of nodes, which
     [`grid`](@ref Vasilek.Grids.grid) classifies. `x` is periodic and has to
     be uniform, for the field solve; `v` may be either, and a scheme that takes
-    a Courant number is refused on a non-uniform one. Both need their nodes,
-    where `f₀`, the ions and the modes are sampled.
+    a Courant number is refused on a non-uniform one. Both need their nodes
+    for the default ions, the modes and the recorded profiles.
   * `t`: at least two times; steps may differ.
   * `scheme_x`, `scheme_v`: advection schemes, or functions of the starting `f`
     that return one. Both default to `PFC` on a uniform grid and to
@@ -441,8 +441,10 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     # scratch does: a Float32 or a Rational grid under Float64 `f` takes neither
     # its sums nor its default schemes out of Float64.
     T = float(eltype(f₀))
-    # The grids' widths: a uniform grid's spacing in every cell.
-    Δx₀, Δv₀ = cell_widths(gx), cell_widths(gv)
+    # The grids' widths: a uniform grid's spacing in every cell. Taken from the
+    # grids, not through `cell_widths`, so that the sums do not depend on how a
+    # grid's cell widths follow its nodes.
+    Δx₀, Δv₀ = widths(gx), widths(gv)
     W = promote_type(T, eltype(Δx₀), eltype(Δv₀))
     Δx, Δv = convert(Vector{W}, Δx₀), convert(Vector{W}, Δv₀)
 
@@ -545,10 +547,12 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     return Problem(x, v, gx, gv, Δx, Δv, ions, ox, ov, collisions, modes), state, hist
 end
 
-# The nodes the driver samples `f₀`, the ions and the modes at.
+# The nodes the driver takes the default ions, the modes and the recorded
+# profiles at.
 _nodes(g::AbstractGrid1D, name) = hasnodes(g) ? g.nodes : throw(ArgumentError(
-    "vlasov_poisson samples f₀, the ions and the modes at the nodes of $name, and $g " *
-    "has none: build it from them, as a range, a vector or UniformGrid(h, nodes)"))
+    "vlasov_poisson needs the nodes of $name for the default ions, the modes " *
+    "and the recorded profiles, and $g has none: build it from them, as a " *
+    "range, a vector or UniformGrid(h, nodes)"))
 
 """
     step!(state, prob, Δt)

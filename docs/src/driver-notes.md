@@ -74,6 +74,9 @@ the first, over collected `range(h; step, length)` and `range(a, b; length)`,
 bound. The non-uniform Float32 and Float16 rows were uniform without the cap:
 `PFCNonUniform`, the default, runs on them as it did, a scheme that takes a
 Courant number is refused on them, and so is an `x` of them by the field solve.
+At 10⁵ cells the verdict depends on the length from the origin as well as on
+the builder: on L = 1, `collect(range(Float32(1e-5); step = Float32(1e-5),
+length = 10^5))` is uniform.
 
 **The same grid** ([`samecells`](@ref Vasilek.Grids.samecells)) is as many cells
 and the same spacing, or the same widths, to 4 ulps of the coarser type or to
@@ -196,10 +199,13 @@ is a trait, [`takes`](@ref Vasilek.Advection.takes), and the refusal a method of
 the type. That asymmetry is a documented wart of the advection API (see
 [normalization.md](normalization.md)); `OnGrid` is where it is absorbed.
 
-A vector given to `OnGrid` is the grid's **nodes**: it was the cell widths,
-which the driver computed from the nodes and handed over with their scale.
-Widths that do not increase, a uniform grid's among them, are refused now as
-nodes; widths that do are nodes to `OnGrid`, and no check can tell them apart.
+`OnGrid` takes a grid or a range, not a vector. A vector of nodes is
+classified by `grid` and passed as `OnGrid(scheme, grid(z))`. Until 0.2
+`OnGrid` took cell widths: widths that do not increase, a uniform grid's among
+them, are refused by `grid` as nodes, and widths that increase, as a graded
+grid's may, are nodes to `grid`, and no check tells them from nodes. Passing a
+vector straight to `OnGrid` is an `ArgumentError` that names `grid(z)` and
+`NonUniformGrid(; widths)`.
 On grids of nodes that
 `OnGrid` refused at 1e-12, with `scheme_x = Upwind()` on the Landau run of
 `test/test_driver.jl`, against the Float64 run on `x`, as fractions of the peak

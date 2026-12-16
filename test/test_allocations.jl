@@ -1,4 +1,5 @@
 using Vasilek
+using Vasilek.Grids: grid
 using Vasilek.Collisions: Landau1P, collide!
 using Vasilek: PoissonFourier1D, FDTD1D
 
@@ -94,7 +95,7 @@ end
         cases = [
             ("Upwind, UniformGrid",         n -> OnGrid(Upwind(), UniformGrid(h, n))),
             ("Upwind, Float32 UniformGrid", n -> OnGrid(Upwind(), UniformGrid(Float32(h), n))),
-            ("Upwind, nodes",               n -> OnGrid(Upwind(), collect(range(h; step = h, length = n)))),
+            ("Upwind, nodes",               n -> OnGrid(Upwind(), grid(collect(range(h; step = h, length = n))))),
             ("PFC, UniformGrid",            n -> OnGrid(PFC(fmin = 0.0, fmax = 2.0), UniformGrid(h, n))),
             ("SemiLagrangian, UniformGrid", n -> OnGrid(SemiLagrangian(CubicSpline()), UniformGrid(h, n))),
             ("PFCNonUniform, its widths",   n -> OnGrid(PFCNonUniform([h*(1 + 0.3sin(2π*i/n)) for i in 1:n];
