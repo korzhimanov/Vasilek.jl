@@ -40,8 +40,8 @@ The nodes agree with it to their own rounding only.
   * From a range, `h` is `step(r)`, exactly the step it was written with:
     `UniformGrid(-4.0:0.2:4.0)` has `h = 0.2`, where the collected nodes' first
     difference is `0.20000000000000018`. Its nodes, collected in `T`, are where
-    `f₀` is sampled, and are checked as a vector's are: a Float16 range over
-    [−4, 4] whose nodes round by 1% of a cell is not uniform.
+    the run samples its data, and are checked as a vector's are: a Float16 range
+    over [−4, 4] whose nodes round by 1% of a cell is not uniform.
   * From a vector of nodes, the grid has to be uniform to rounding, as
     [`grid`](@ref) decides, or the call is an `ArgumentError` naming the first
     node that is not; `h` is then the mean spacing, `(z[end] - z[1])/(n - 1)`,
@@ -54,7 +54,7 @@ The nodes agree with it to their own rounding only.
     the nodes do not have is an `ArgumentError`: a run would advect, solve and
     sum on it a distribution sampled at other places.
   * `UniformGrid(h, n)` has no nodes: enough for a scheme on a grid, not for
-    the driver, which samples `f₀` and the ions at the nodes.
+    the driver, which samples `f₀`, the default ions and the modes at them.
 
 `T` is `float` of the nodes' type and `h`'s: a Float32 grid stays Float32, a
 Rational or an integer one becomes Float64.
@@ -65,16 +65,28 @@ struct UniformGrid{T<:AbstractFloat, X<:Union{Nothing, Vector{T}}} <: AbstractGr
     nodes::X
     # Every UniformGrid is built through here, and checked in `T`, as it holds
     # its spacing and nodes: a spacing can round to zero in `T`, nodes to equal
-    # ones.
+    # ones. With nodes, `h` has to be their spacing to rounding in the coarser
+    # of the two types: the field solve, the Courant numbers and the sums take
+    # `h`. The nodes are classified in their source type, so
+    # Rational stays exact, and then checked again in `T` after conversion.
     function UniformGrid{T,X}(h, n, nodes) where {T<:AbstractFloat, X<:Union{Nothing, Vector{T}}}
+        h_in = h
         h = T(h)
         isfinite(h) && h > 0 || throw(ArgumentError(
             "a UniformGrid needs a finite, positive spacing, got h = $h"))
         n ≥ 1 || throw(ArgumentError("a UniformGrid needs at least one cell, got n = $n"))
         if nodes !== nothing
-            nodes = convert(Vector{T}, nodes)
             length(nodes) == n || throw(DimensionMismatch(
                 "a UniformGrid of $n cells given $(length(nodes)) nodes"))
+            _check_nodes(nodes)
+            hz, j = _uniform_spacing(nodes)
+            j == 0 || _err_nonuniform(nodes, hz, j)
+            m = _mean_spacing(nodes)
+            rtol = max(_rtol(float(typeof(h_in))), _rtol(float(eltype(nodes))))
+            _same_width(h, m, rtol, maximum(abs, nodes)) ||
+                _err_spacing(h_in, m, typeof(h_in), typeof(m))
+            converted = convert(Vector{T}, nodes)
+            nodes = converted === nodes ? copy(converted) : converted
             _check_nodes(nodes)
         end
         return new{T,X}(h, n, nodes)
@@ -100,16 +112,7 @@ function _range_nodes(r::AbstractRange)
 end
 _uniform_range(r, x::Vector{T}) where {T} = UniformGrid{T, Vector{T}}(T(step(r)), length(r), x)
 
-function UniformGrid(h::Real, z::AbstractVector)
-    _check_nodes(z)
-    hz, j = _uniform_spacing(z)
-    j == 0 || _err_nonuniform(z, hz, j)
-    T = float(promote_type(typeof(h), eltype(z)))
-    m = _mean_spacing(z)
-    _same_width(T(h), T(m), _rtol(T), maximum(abs, z)) || throw(ArgumentError(
-        "h = $h is not the spacing of the nodes, $m on average, to their rounding"))
-    return _uniform(h, z)
-end
+UniformGrid(h::Real, z::AbstractVector) = _uniform(h, z)
 
 function UniformGrid(z::AbstractVector)
     _check_nodes(z)
@@ -118,11 +121,15 @@ function UniformGrid(z::AbstractVector)
     return _uniform(_mean_spacing(z), z)
 end
 
-# Nodes already checked uniform, and their spacing.
+# Nodes are checked in the constructor, in their source type and again in `T`.
 function _uniform(h, z)
     T = float(promote_type(typeof(h), eltype(z)))
-    return UniformGrid{T, Vector{T}}(T(h), length(z), collect(T, z))
+    return UniformGrid{T, Vector{T}}(h, length(z), z)
 end
+
+@noinline _err_spacing(h, m, Th, Tm) = throw(ArgumentError(
+    "h = $(repr(h)) ($Th) is not the spacing of the nodes, " *
+    "$(repr(m)) ($Tm) on average, to their rounding"))
 
 # In the nodes' own arithmetic, exact for Rational nodes, or for integers in
 # Float64.
@@ -159,6 +166,8 @@ struct NonUniformGrid{T<:AbstractFloat, X<:Union{Nothing, Vector{T}}} <: Abstrac
             length(nodes) == length(widths) || throw(DimensionMismatch(
                 "a NonUniformGrid of $(length(widths)) cells given $(length(nodes)) nodes"))
             _check_nodes(nodes)
+            widths == cell_widths(nodes) || throw(ArgumentError(
+                "NonUniformGrid: widths are not the cell widths of its nodes"))
         end
         return new{T,X}(widths, hmin, nodes)
     end
@@ -243,8 +252,10 @@ nodes' own type, whichever is more, and never more than 0.5% of a cell: the
 spacings of a collected range scatter by a few ulps of its largest node, which
 for Float32 nodes up to 25 is 2.8e-6 of a π/8 spacing and for Float64 ones near
 1e6 is 1.2e-9 of 0.1, and both are uniform; a grid stretched by a millionth of a
-cell, a Float16 grid whose spacings differ by 1%, and a Float32 grid that
-reaches 10⁵ cells from the origin are not. The measurements are in `docs/src/driver-notes.md`, "Grids".
+cell and a Float16 grid whose spacings differ by 1% are not. A Float32 grid of
+10⁵ cells from the origin may or may not be uniform, depending on its length
+and on how its nodes were built: `range(a, b; length)` is uniform at that size
+in the measurements of `docs/src/driver-notes.md`, "Grids".
 
 Nodes have to be finite and increase strictly, at least two of them. A vector
 of cell widths is not nodes: widths that do not increase are refused as such,
@@ -303,7 +314,8 @@ hasnodes(g::AbstractGrid1D) = g.nodes !== nothing
     nodes(g)
 
 The nodes the grid `g` was built from, in its own type; an `ArgumentError` for
-a grid built from its spacing or its widths alone.
+a grid built from its spacing or its widths alone. The returned vector is the
+grid's own storage: do not mutate it. Build a new grid to change the nodes.
 """
 nodes(g::AbstractGrid1D) = hasnodes(g) ? g.nodes : _err_nodes(g)
 
@@ -321,8 +333,10 @@ spacing(g::UniformGrid) = g.h
 """
     widths(g)
 
-The width of each cell: `h` for every cell of a [`UniformGrid`](@ref), a vector
-built on each call; the widths a [`NonUniformGrid`](@ref) holds.
+The width of each cell: `h` for every cell of a [`UniformGrid`](@ref), a
+vector built on each call; the widths a [`NonUniformGrid`](@ref) holds. These
+are the cell widths a run on the grid sums with, and what
+[`cell_widths`](@ref) gives of a grid.
 """
 widths(g::UniformGrid) = fill(g.h, g.n)
 widths(g::NonUniformGrid) = g.widths
