@@ -132,8 +132,14 @@ end
     "$(repr(m)) ($Tm) on average, to their rounding"))
 
 # In the nodes' own arithmetic, exact for Rational nodes, or for integers in
-# Float64.
-_mean_spacing(z) = _diff(z[end], z[1])/(length(z) - 1)
+# Float64. When the span overflows the nodes' type, divide the endpoints before
+# subtracting: `Float16.(-40000:10000:40000)` has spacing 10000 in every cell
+# but a span of 120000 that overflows Float16.
+function _mean_spacing(z)
+    d = _diff(z[end], z[1])
+    n = length(z) - 1
+    return isfinite(d) ? d/n : z[end]/n - z[1]/n
+end
 
 """
     NonUniformGrid(z::AbstractVector)
@@ -210,10 +216,13 @@ const CAP = 5e-3
 
 Whether the spacing `d` is `h` to rounding: `1e-10` of `h`, or 8 ulps of `scale`
 in `scale`'s own type -- the largest coordinate the spacings are differences of
--- but never more than [`CAP`](@ref) of `h`. NaN is never within rounding.
+-- but never more than [`CAP`](@ref) of `h`. A non-finite spacing is never
+within rounding: NaN or Inf, as an overflowed span makes.
 """
-_within_rounding(d, h, scale) =
-    d == h || abs(d - h) ≤ max(1e-10*abs(h), min(8eps(float(scale)), CAP*abs(h)))
+function _within_rounding(d, h, scale)
+    isfinite(d) && isfinite(h) || return false
+    return d == h || abs(d - h) ≤ max(1e-10*abs(h), min(8eps(float(scale)), CAP*abs(h)))
+end
 
 """
     _uniform_spacing(z) -> (h, j)
@@ -356,12 +365,15 @@ narrowest(g::NonUniformGrid) = g.hmin
 The width each node of the vector `z` stands for: the spacing at the two ends,
 and half the distance between its neighbours inside, the weights that a
 `PFCNonUniform` built on them conserves `Σ f Δv` with. A floating-point vector
-gets widths of its own element type. Of a grid, its [`widths`](@ref), which the
+gets widths of its own element type, and integer nodes are differenced in
+Float64. Of a grid, its [`widths`](@ref), which the
 driver sums with: on a uniform grid its spacing in every cell, which the nodes'
 differences round about in the last bits. Of a range, those of
 [`grid`](@ref)`(r)`: its step in every cell if it is uniform.
 """
-cell_widths(z::AbstractVector) = vcat([z[2]-z[1]], (z[3:end] - z[1:end-2])/2, [z[end]-z[end-1]])
+cell_widths(z::AbstractVector) = vcat([_diff(z[2], z[1])],
+                                      _diff.(z[3:end], z[1:end-2]) ./ 2,
+                                      [_diff(z[end], z[end-1])])
 cell_widths(r::AbstractRange) = widths(grid(r))
 cell_widths(g::AbstractGrid1D) = widths(g)
 

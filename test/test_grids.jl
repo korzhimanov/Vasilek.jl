@@ -126,6 +126,11 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
             sprint(showerror, err)
         end
         @test occursin("spacing 199.0 at node 2", message)
+        # `cell_widths` of integer nodes is differenced in Float64 too: `Int8`
+        # wrapped the inner span of 200 to -56, giving -28 in the middle cell.
+        @test cell_widths(Int8[-100, 0, 100]) == [100.0, 100.0, 100.0]
+        @test cell_widths(Int8[-100, 0, 100]) == cell_widths(Float64[-100, 0, 100])
+        @test eltype(cell_widths(Int8[-100, 0, 100])) === Float64
     end
 
     @testset "a vector's spacing is its mean, and its cells span its box" begin
@@ -137,6 +142,24 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test abs(64*(z[2] - z[1]) - box)/box > 1e-10
         @test abs(64*spacing(grid(z)) - box)/box < 1e-11
         @test sum(widths(grid(z))) ≈ 64*spacing(grid(z)) rtol = 1e-14
+        # A span that overflows the nodes' type still has a finite mean when
+        # the endpoints are divided first: `Float16.(-40000:10000:40000)` has
+        # spacing 10000 in every cell but a span of 120000 that overflows.
+        z16 = Float16.(-40000:10000:40000)
+        @test all(==(Float16(10000)), diff(z16))
+        for (z, h, T) in ((z16, Float16(10000), Float16),
+                          (Float32[-2e38, 0, 2e38], Float32(2e38), Float32),
+                          (Float64[-1e308, 0, 1e308], 1e308, Float64))
+            g = grid(z)
+            @test g isa UniformGrid{T}
+            @test spacing(g) === h
+            @test_throws ArgumentError UniformGrid(1f0, z)
+        end
+        @test spacing(UniformGrid(10000f0, z16)) === Float32(10000)
+        # Even a two-node span that overflows has no finite mean, so an
+        # explicit finite h must not match it through an infinite spacing.
+        @test_throws ArgumentError UniformGrid(1f0, Float16[-40000, 40000])
+        @test_throws ArgumentError UniformGrid(1f0, Float64[-1e308, 1e308])
     end
 
     @testset "constructors and accessors" begin

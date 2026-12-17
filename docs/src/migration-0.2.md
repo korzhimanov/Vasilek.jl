@@ -221,8 +221,9 @@ Calls that ran and are refused now, or take other bits:
     was its first difference; `cell_widths` of a range is its grid's, its step
     in every cell where it is uniform;
   * a collision operator takes a grid's widths through `GridNodes`, which
-    `Collide(op, grid, Δt)` hands it; on a vector of nodes `collide!` still
-    takes their own cell widths, so a step written out to match the driver
+    `Collide(op, grid, Δt)` hands it; a range is made into its grid by
+    `grid(r)` first, as `cell_widths(r)` is; on a vector of nodes `collide!`
+    still takes their own cell widths, so a step written out to match the driver
     passes `Vasilek.Collisions.GridNodes(grid(v))`;
   * a `PFCNonUniform` built on the nodes' `cell_widths` beside a uniform grid is
     refused where they are further from the grid's spacing than 4 ulps of the
