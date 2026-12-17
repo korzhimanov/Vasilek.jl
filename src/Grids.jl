@@ -315,18 +315,18 @@ end
 Base.dataids(::RangeCellWidths) = ()
 
 # The spacing `grid(r)` gives the range `r`, or `zero(T)` when its grid is
-# non-uniform, without collecting its nodes. A range `grid(r)` refuses falls
-# through to it for the error.
+# non-uniform, without collecting its nodes; `nothing` when `grid(r)` has to
+# classify the range or throw.
 function _range_grid_spacing(r::AbstractRange)
     _check_nodes(r)
     T = float(eltype(r))
     n = length(r)
     x1, xn = T(r[1]), T(r[end])
-    (isfinite(x1) && isfinite(xn) && xn > x1) || _range_grid_throw(r)
+    (isfinite(x1) && isfinite(xn) && xn > x1) || return nothing
     prev = x1
-    for j in 2:n
+    for j in 3:n
         cur = T(r[j])
-        (isfinite(cur) && cur > prev) || _range_grid_throw(r)
+        (isfinite(cur) && cur > prev) || return nothing
         prev = cur
     end
     scale = max(abs(x1), abs(xn))
@@ -342,10 +342,10 @@ function _range_grid_spacing(r::AbstractRange)
     end
     if uniform
         h = T(step(r))
-        (isfinite(h) && h > 0) || _range_grid_throw(r)
+        (isfinite(h) && h > 0) || return nothing
         span = _diff(xn, x1)
         m = isfinite(span) ? span/(n-1) : xn/(n-1) - x1/(n-1)
-        _same_width(h, m, _rtol(T), scale) || _range_grid_throw(r)
+        _same_width(h, m, _rtol(T), scale) || return nothing
         return h
     end
     # Non-uniform: every width `cell_widths` would compute has to be finite and
@@ -354,13 +354,9 @@ function _range_grid_spacing(r::AbstractRange)
         wi = i == 1 ? _diff(T(r[2]), x1) :
              i == n ? _diff(xn, T(r[n-1])) :
                       _diff(T(r[i+1]), T(r[i-1]))/2
-        (isfinite(wi) && wi > 0) || _range_grid_throw(r)
+        (isfinite(wi) && wi > 0) || return nothing
     end
     return zero(T)
-end
-@noinline function _range_grid_throw(r)
-    grid(r)
-    error("grid(r) accepted the range the lazy path refused")
 end
 
 function _check_nodes(z)

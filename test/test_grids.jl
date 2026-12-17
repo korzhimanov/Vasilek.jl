@@ -136,6 +136,9 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         # before subtracting; they are differenced in a wide integer type.
         @test cell_widths(2^53 .+ [0, 1, 2]) == [1.0, 1.0, 1.0]
         @test cell_widths(typemax(Int64) .- [2, 1, 0]) == [1.0, 1.0, 1.0]
+        # 128-bit and BigInt nodes difference in BigInt before conversion.
+        @test cell_widths(BigInt[-100, 0, 100]) == [100.0, 100.0, 100.0]
+        @test cell_widths(Int128[-100, 0, 100]) == [100.0, 100.0, 100.0]
     end
 
     @testset "a vector's spacing is its mean, and its cells span its box" begin

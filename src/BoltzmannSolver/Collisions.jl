@@ -14,7 +14,7 @@ import ..workspace
 # The rules `advect!` checks its workspace by, `_shares` for memory and
 # `_narrower` for the type: one copy of each for the whole package.
 using ..Advection: _shares, _narrower
-using ..Grids: UniformGrid, NonUniformGrid, nodes, RangeNodes, RangeCellWidths,
+using ..Grids: UniformGrid, NonUniformGrid, nodes, grid, RangeNodes, RangeCellWidths,
                 _range_grid_spacing
 
 # `Landau1P` is defined here but not exported: it is a one-dimensional model of
@@ -142,6 +142,7 @@ GridNodes(g::NonUniformGrid) = GridNodes(nodes(g), g.widths)
 function GridNodes(r::AbstractRange)
     T = float(eltype(r))
     h = _range_grid_spacing(r)
+    h === nothing && return GridNodes(grid(r))
     return GridNodes(RangeNodes{T}(r), RangeCellWidths{T}(r, h))
 end
 Base.size(v::GridNodes) = size(v.nodes)

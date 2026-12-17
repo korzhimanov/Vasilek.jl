@@ -483,6 +483,8 @@ end
         @test collect(hn) == collect(hgn)
         @test [Vasilek.Collisions._width(hn, i) for i in eachindex(hn)] ==
               [Vasilek.Collisions._width(hgn, i) for i in eachindex(hgn)]
+        # A range that collapses in T falls through to grid(r) and its error.
+        @test_throws ArgumentError GridNodes(2^53:2^53+2)
     end
 
     @testset "a range collision hook allocates nothing" begin
