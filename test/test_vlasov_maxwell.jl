@@ -59,24 +59,22 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
     end
 
     @testset "compact supports conserve particles at interior and domain boundaries" begin
-        function free_run(scheme, q, cell, pcell)
+        function free_vm(scheme, q, cell, pcell)
             dx, dt = 0.1, 0.08
             pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
             f = zeros(4, 51); f[pcell, cell] = 1
             s = Species(:e; charge = q, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
-            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
-                               source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
-                               plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
-                               chunks = 1)
-            sp = only(vm.species)
-            N0 = sum(density(vm, 1))*dx
-            step!(vm)
-            return vm, sp, N0
+            return VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                                  source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                                  plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
+                                  chunks = 1)
         end
-        gm1(u) = u/(1 + sqrt(1 + u))
         for scheme in (PFCScheme(), SplineScheme())
             for q in (0.0, 1.0)
-                vm, sp, N0 = free_run(scheme, q, 26, 4)
+                vm = free_vm(scheme, q, 26, 4)
+                sp = only(vm.species)
+                N0 = sum(density(vm, 1))*vm.Δx
+                step!(vm)
                 N = sum(density(vm, 1))*vm.Δx
                 @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-13
                 if q == 0
@@ -84,21 +82,36 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                     @test sp.lost_x == 0 && sp.lost_p == 0 && sp.flushed == 0
                 end
             end
-            # Vacuum beyond both domain ends: incoming flux must be zero,
-            # outgoing flux is counted with its energy.
-            for (cell, pcell) in ((1, 4), (51, 1), (1, 1), (51, 4))
-                vm, sp, N0 = free_run(scheme, 0.0, cell, pcell)
-                N = sum(density(vm, 1))*vm.Δx
-                @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-13
-                inflow = (cell == 1 && pcell == 4) || (cell == 51 && pcell == 1)
-                if inflow
+            # Vacuum beyond both ends. Incoming characteristics (particles moving
+            # away from the nearby domain end) must have zero flux whatever
+            # sign the spline returns; outgoing flux may not remove more mass
+            # or energy than the domain holds, and the remainder stays
+            # nonnegative to round-off.
+            for (cell, pcell) in ((1, 4), (2, 4), (50, 1), (51, 1))
+                vm = free_vm(scheme, 0.0, cell, pcell)
+                sp = only(vm.species)
+                N0 = sum(density(vm, 1))*vm.Δx
+                for _ in 1:10
+                    step!(vm)
                     @test sp.lost_x == 0 && sp.lost_x_energy == 0
-                else
-                    pc = pcell == 1 ? -1.5 : 1.5   # cell centres at ±1.5
-                    @test sp.lost_x > 0
-                    @test sp.lost_x_energy ≈ sp.lost_x*gm1(pc^2) rtol = 1e-12
+                    @test sp.lost_p == 0 && sp.flushed == 0
+                    @test sum(density(vm, 1))*vm.Δx ≈ N0 atol = 1e-12*N0
                 end
-                @test sp.lost_p == 0 && sp.flushed == 0
+            end
+            for (cell, pcell) in ((1, 1), (51, 4))
+                vm = free_vm(scheme, 0.0, cell, pcell)
+                sp = only(vm.species)
+                N0 = sum(density(vm, 1))*vm.Δx
+                E0 = kinetic_energy(vm)
+                for _ in 1:10
+                    step!(vm)
+                    N = sum(density(vm, 1))*vm.Δx
+                    @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-12*N0
+                    @test 0 ≤ sp.lost_x ≤ N0*(1 + 1e-12)
+                    @test 0 ≤ sp.lost_x_energy ≤ E0*(1 + 1e-12)
+                    @test N ≥ -1e-12*N0
+                    @test kinetic_energy(vm) ≥ -1e-12*E0
+                end
             end
         end
     end

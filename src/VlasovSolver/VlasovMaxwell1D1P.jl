@@ -1189,17 +1189,27 @@ function _xsweep_spline!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, h) where {T}
                 # At the outer faces of the active interval the far side is
                 # not updated, so a spline's ringing there would create or
                 # destroy particles: hold the flux at zero on the artificial
-                # support boundaries. At the domain's own ends the spline may
-                # not carry particles in from vacuum either: clamp incoming
-                # flux to zero, leaving outgoing flux to be counted as lost.
+                # support boundaries. At a physical end the flux of an incoming
+                # characteristic is zero by direction, whatever sign the spline
+                # returns; an outgoing flux is bounded by the positive content
+                # of the boundary cell, so spline ringing cannot remove more
+                # particles than are there.
+                lasti = c2 - c1 + 2
+                avail = max(C[nknot], zero(T))
                 if c1 > 1
                     M[1] = zero(T)
+                elseif j >= s.j0
+                    M[1] = zero(T)                       # right-moving: inflow from left vacuum
+                else
+                    M[1] = -min(max(-M[1], zero(T)), avail)
                 end
                 if c2 < Nc
-                    M[c2 - c1 + 2] = zero(T)
+                    M[lasti] = zero(T)
+                elseif j < s.j0
+                    M[lasti] = zero(T)                   # left-moving: inflow from right vacuum
+                else
+                    M[lasti] = min(max(M[lasti], zero(T)), avail)
                 end
-                M[1] = min(M[1], zero(T))
-                M[c2 - c1 + 2] = max(M[c2 - c1 + 2], zero(T))
                 for c in c1:c2
                     g[j, c + 2] = f[j, c + 2] + (M[c - c1 + 1] - M[c - c1 + 2])/Δx
                 end
