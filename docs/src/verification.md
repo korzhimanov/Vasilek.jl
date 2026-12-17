@@ -815,7 +815,7 @@ and 8 nm wider, the unresolved sheath's heating above; 2 and 1 nm, whose foils
 arrive within 10% of each other, differ by 0.0067. The sequence in Δx is not
 monotonic, so it is not extrapolated: the transparency study quotes the 1 nm
 value with the four differences in quadrature, T = 0.701 ± 0.014. These runs
-take hours and are the study's (`D:mptonollowupstep10vasilek`), not the
+take hours and are the study's own, not the
 test suite's, which pins the budget at 4 nm.
 
 ### The scheme comparison
