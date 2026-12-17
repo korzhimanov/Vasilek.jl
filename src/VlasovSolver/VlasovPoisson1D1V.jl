@@ -10,7 +10,7 @@ that no user could run a Landau damping problem without copying it.
 """
 module VlasovPoisson1D1V
 
-using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, widths, cell_widths,
+using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, spacing, widths, cell_widths,
               _uniform_spacing
 using ..Advection: AbstractAdvection1D, PFCNonUniform, OnGrid, _outward, _roundoff,
                    Upwind, Godunov, PiecewiseConstant, PiecewiseLinear, VanLeer, Superbee,
@@ -507,8 +507,13 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     # PFCNonUniform on the grid's widths. `docs/src/driver-notes.md`. The type
     # comes from the widths' and not from a variable the closure would capture,
     # which Julia 1.10 holds as a `DataType`, and the defaults would not infer.
+    # The grid carries the promoted spacing too: the default works in Float64
+    # at least, and a Float32 spacing rounded `a/h = 0.3f0/0.1f0` to 3 in both
+    # the substep count and the Courant number, where the previous default's
+    # Float64 widths split it into 4 sub-steps, 0.5 of the peak apart.
     default(z::UniformGrid, Δ::AbstractVector{U}) where {U} =
-        OnGrid(PFC{promote_type(Float64, U), true}(lo, hi), z)
+        OnGrid(PFC{promote_type(Float64, U), true}(lo, hi),
+               UniformGrid(convert(promote_type(Float64, U), spacing(z)), length(z)))
     default(z::NonUniformGrid, Δ::AbstractVector{U}) where {U} =
         OnGrid(PFCNonUniform(convert(Vector{promote_type(Float64, U)}, Δ); fmin = lo, fmax = hi))
 

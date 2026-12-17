@@ -2,7 +2,7 @@
 # verification harness, as a user would: nothing here is included from test/.
 
 using Vasilek.VlasovPoisson1D1V: cell_widths
-using Vasilek.Advection: substeps
+using Vasilek.Advection: substeps, nsubsteps
 using Vasilek.Grids: grid, spacing, widths
 
 @testset "vlasov_poisson is the package's" begin
@@ -249,6 +249,29 @@ using Vasilek.VlasovPoisson1D1V: setup
     r = vlasov_poisson(x, v, f32, t)
     @test r.ε_e isa Vector{Float32}
     @test maximum(abs, r.ε_e .- r64.ε_e) < 4e-6*maximum(r64.ε_e)
+end
+
+@testset "the default PFC on a Float32 grid splits steps on the promoted spacing" begin
+    # Float32 0.3f0/0.1f0 rounds to 3.0f0, where the promoted quotient is
+    # 3.0000000745: the default used to take three sub-steps here, four on the
+    # previous PFCNonUniform's Float64 widths, 0.5 of the unit peak apart.
+    # Both signs, at the threshold and its adjacent Float32 values, match the
+    # previous default to 1.1e-16.
+    x = range(0f0; step = 0.1f0, length = 16)
+    v = -1f0:1f0:1f0
+    f = zeros(Float32, 3, 16)
+    f[3, 1] = 1
+    p, = setup(x, v, f, Float32[0, 0.6])
+    previous = OnGrid(PFCNonUniform(convert(Vector{Float64}, widths(grid(x)));
+                                    fmin = p.ox.scheme.fmin, fmax = p.ox.scheme.fmax))
+    col = zeros(Float32, 16)
+    col[1] = 1
+    for a in (prevfloat(0.3f0), 0.3f0, nextfloat(0.3f0)), s in (1, -1)
+        @test nsubsteps(p.ox, s*a) == nsubsteps(previous, s*a)
+        got = advect!(zeros(16), col, p.ox, s*a, workspace(p.ox, 16, Float64))
+        ref = advect!(zeros(16), col, previous, s*a, workspace(previous, 16, Float64))
+        @test maximum(abs, got .- ref) ≤ 1e-15
+    end
 end
 
 # Nothing but `f` passes from one step to the next, so a run handed back its own
