@@ -10,7 +10,7 @@ that no user could run a Landau damping problem without copying it.
 """
 module VlasovPoisson1D1V
 
-using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, cell_widths,
+using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, widths, cell_widths,
               _uniform_spacing
 using ..Advection: AbstractAdvection1D, PFCNonUniform, OnGrid, _outward, _roundoff,
                    Upwind, Godunov, PiecewiseConstant, PiecewiseLinear, VanLeer, Superbee,
@@ -33,7 +33,7 @@ workspace of its own.
 [`UniformGrid`](@ref Vasilek.Grids.UniformGrid) as [`grid`](@ref
 Vasilek.Grids.grid) classifies it: a vector's spacings each the first to
 rounding. A stretched grid would otherwise get a field from its first spacing
-alone. The spacing is the grid's: a range's `step`, a vector's first difference.
+alone. The spacing is the grid's: a range's `step`, a vector's mean spacing.
 """
 function make_poisson(x)
     p = uniform_poisson(x)
@@ -194,7 +194,7 @@ Strang-split electrostatic Vlasov–Poisson for electrons over fixed ions, from
     [`grid`](@ref Vasilek.Grids.grid) classifies. `x` is periodic and has to
     be uniform, for the field solve; `v` may be either, and a scheme that takes
     a Courant number is refused on a non-uniform one. Both need their nodes
-    for the cell widths, the default ions and the modes.
+    for the default ions, the modes and the recorded profiles.
   * `t`: at least two times; steps may differ.
   * `scheme_x`, `scheme_v`: advection schemes, or functions of the starting `f`
     that return one. Both default to `PFCNonUniform` on their grid, in Float64
@@ -437,7 +437,10 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     # scratch does: a Float32 or a Rational grid under Float64 `f` takes neither
     # its sums nor its default schemes out of Float64.
     T = float(eltype(f₀))
-    Δx₀, Δv₀ = cell_widths(x), cell_widths(v)
+    # The grids' widths: a uniform grid's spacing in every cell. Taken from the
+    # grids, not through `cell_widths`, so that the sums do not depend on how a
+    # grid's cell widths follow its nodes.
+    Δx₀, Δv₀ = widths(gx), widths(gv)
     W = promote_type(T, eltype(Δx₀), eltype(Δv₀))
     Δx, Δv = convert(Vector{W}, Δx₀), convert(Vector{W}, Δv₀)
 
@@ -532,11 +535,12 @@ function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing
     return Problem(x, v, gx, gv, Δx, Δv, ions, ox, ov, collisions, modes), state, hist
 end
 
-# The nodes the driver takes the cell widths, the default ions and the modes at.
+# The nodes the driver takes the default ions, the modes and the recorded
+# profiles at.
 _nodes(g::AbstractGrid1D, name) = hasnodes(g) ? g.nodes : throw(ArgumentError(
-    "vlasov_poisson needs the nodes of $name for the cell widths, the default ions " *
-    "and the modes, and $g has none: build it from them, as a range, a vector or " *
-    "UniformGrid(h, nodes)"))
+    "vlasov_poisson needs the nodes of $name for the default ions, the modes " *
+    "and the recorded profiles, and $g has none: build it from them, as a " *
+    "range, a vector or UniformGrid(h, nodes)"))
 
 """
     step!(state, prob, Δt)
@@ -549,7 +553,8 @@ the result. Allocates nothing that grows with the grid.
 function step!(s::State, p::Problem, Δt)
     s.field.Δt = Δt
     @. s.αx = p.v*Δt
-    hook = p.collisions === nothing ? nothing : Collide(p.collisions, p.v, Δt)
+    # on the grid, so that a line is collided on the widths the run sums with
+    hook = p.collisions === nothing ? nothing : Collide(p.collisions, p.gv, Δt)
     strang_step!(s.fxv, p.ox, p.ov, s.αx, s.field, s.ws, hook)
     # Back to `f[v, x]`, so that every sum below runs in the order it always
     # has: summed over `[x, v]` the same terms round differently.

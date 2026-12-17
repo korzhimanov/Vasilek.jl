@@ -14,6 +14,8 @@ import ..workspace
 # The rules `advect!` checks its workspace by, `_shares` for memory and
 # `_narrower` for the type: one copy of each for the whole package.
 using ..Advection: _shares, _narrower
+using ..Grids: UniformGrid, NonUniformGrid, nodes, grid, RangeNodes, RangeCellWidths,
+                _range_grid_spacing
 
 # `Landau1P` is defined here but not exported: it is a one-dimensional model of
 # the Landau operator, with a bath at a temperature of its own; see its
@@ -114,6 +116,43 @@ end
     "the workspace is $T, narrower than the $S data: the operator computes into the " *
     "workspace's type and would round the data to it; build it with " *
     "workspace(op, length(v), $S)"))
+
+"""
+    GridNodes(g)
+    GridNodes(r::AbstractRange)
+
+The nodes of the grid `g` of [`Vasilek.Grids`](@ref Vasilek.Grids), or of the
+grid `grid(r)` of a range, as a vector that carries the grid's cell widths for
+the operators' sums: a uniform grid's spacing in every cell, a non-uniform
+grid's widths. On a vector of nodes the operators take the nodes' own cell
+widths, `(v₂ − v₁, (v₃ − v₁)/2, …)`, which on a uniform grid scatter about its
+spacing by the nodes' rounding, about an ulp of the largest node: 9.9e-7 of a
+cell on `Float32.(range(-6, 6; length = 81))`. A run sums on the grid's widths,
+and with the nodes' own a BGK run on a Float32 `v` lost 1.2e-9 of its mass.
+[`Collide`](@ref Vasilek.StrangSplitting.Collide) hands a grid or a range to the
+operators as one. A range's nodes and widths are held lazily, so building it
+allocates nothing.
+"""
+struct GridNodes{T, W<:Union{T, AbstractVector{T}}, X<:AbstractVector{T}} <: AbstractVector{T}
+    nodes::X
+    widths::W
+end
+GridNodes(g::UniformGrid) = GridNodes(nodes(g), g.h)
+GridNodes(g::NonUniformGrid) = GridNodes(nodes(g), g.widths)
+function GridNodes(r::AbstractRange)
+    T = float(eltype(r))
+    h = _range_grid_spacing(r)
+    h === nothing && return GridNodes(grid(r))
+    return GridNodes(RangeNodes{T}(r), RangeCellWidths{T}(r, h))
+end
+Base.size(v::GridNodes) = size(v.nodes)
+Base.IndexStyle(::Type{<:GridNodes}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(v::GridNodes, i::Int) = v.nodes[i]
+# For the aliasing checks: a `dest` over the nodes is refused as it is over a
+# vector of them.
+Base.dataids(v::GridNodes) = (_ids(v.nodes)..., _ids(v.widths)...)
+_ids(w::AbstractArray) = Base.dataids(w)
+_ids(::Number) = ()
 
 include(joinpath("operators", "bgk.jl"))
 include(joinpath("operators", "landau1p.jl"))

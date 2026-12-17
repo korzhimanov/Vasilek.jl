@@ -235,13 +235,15 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Changed
 
+- **A uniform grid's widths are its spacing, in the sums and the collision operators', and a
+  vector's spacing is its mean**: Float64 runs near the origin moved ≤ 1.9e-15 of the peak, one
+  at 1e6 comes to 1.2e-14 of the run at 0, from 1.1e-12. Driver notes and migration, "Grids".
 - **`workspace(OnGrid(...))` defaults to the grid's type**, including when the scheme is
   a narrower `PFCNonUniform`: a Float32 scheme on a Float64 grid now gets a Float64
   buffer, where it got a Float32 one. Migration guide, "Grids".
-- **A run on ranges, or on a Rational `v`, moves at round-off**: their widths are their
-  nodes' in Float64, and a range's spacing its `step`; 8.3e-16 and 5.5e-16 of the peak
-  with the defaults, a range now as its collected nodes if its step is their first
-  difference. Driver notes, "Grids".
+- **A run on ranges, or on a Rational `v`, moves at round-off**: their grids are in Float64,
+  and a range's spacing is its `step`; 8.3e-16 and 5.5e-16 of the peak with the defaults, a
+  range as its collected nodes where its step is their mean spacing. Driver notes, "Grids".
 - **The API reference is a page per module, and a docs page over 100 KiB fails
   the build**: the one-page API had reached Documenter's warning limit. Old
   `api/#Name` anchors now land on the overview. `docs/make.jl`.
@@ -371,6 +373,16 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Fixed
 
+- **A uniform grid's mean spacing no longer overflows where the nodes' span does**: `grid`
+  accepts `Float16.(-40000:10000:40000)` and similarly wide Float32 and Float64 nodes, and an
+  explicit `h` far from a non-finite mean is refused. `test/test_grids.jl`.
+- **`cell_widths` of an integer node vector is differenced in a wide integer type**:
+  `cell_widths(Int8[-100, 0, 100])` and `cell_widths(2^53 .+ [0, 1, 2])` are
+  `[100.0, 100.0, 100.0]` and `[1.0, 1.0, 1.0]`. `test/test_grids.jl`.
+- **`Collide(op, r, Δt)` on a range takes its grid's widths through `GridNodes`**: a range is
+  wrapped lazily without collecting its nodes, building the hook and a step allocate nothing,
+  and a BGK step conserves mass as `Collide(op, grid(r), Δt)` does.
+  `test/VlasovSolver/test_strang_splitting.jl`.
 - **A scheme that takes a Courant number is refused where spacings differ by over 0.5% of a
   cell**: a Float16 `v` whose cells differ by 12% ran `Upwind` at one Courant number, its 8
   ulps 16% of a cell. `test/test_grids.jl`, `test/test_driver.jl`; driver notes, "Grids".

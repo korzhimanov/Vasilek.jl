@@ -40,20 +40,21 @@ The nodes agree with it to their own rounding only.
   * From a range, `h` is `step(r)`, exactly the step it was written with:
     `UniformGrid(-4.0:0.2:4.0)` has `h = 0.2`, where the collected nodes' first
     difference is `0.20000000000000018`. Its nodes, collected in `T`, are where
-    the cell widths, the default ions and the modes are taken, and are checked
-    as a vector's are: a Float16 range over [−4, 4] whose nodes round by 1% of
-    a cell is not uniform.
+    the run samples its data, and are checked as a vector's are: a Float16 range
+    over [−4, 4] whose nodes round by 1% of a cell is not uniform.
   * From a vector of nodes, the grid has to be uniform to rounding, as
     [`grid`](@ref) decides, or the call is an `ArgumentError` naming the first
-    node that is not; `h` is then the first difference, `z[2] - z[1]`.
+    node that is not; `h` is then the mean spacing, `(z[end] - z[1])/(n - 1)`,
+    so that `n` cells of it span the nodes' periodic box to rounding. The first
+    difference carries the rounding of the largest node: `n` cells of it were
+    2.3e-10 off the box of `1e6 .+ (0:63)*0.1`, the mean 7.4e-12.
   * `UniformGrid(h, nodes)` takes the spacing as given, for nodes uniform to
     rounding that it is the spacing of, to their rounding: cell centres
     `(j - 1/2)L/N` with `h = L/N`, whose differences round otherwise. An `h`
-    the nodes do not have is an `ArgumentError`, since the field solve and the
-    Courant numbers would take it while the sums take the nodes.
+    the nodes do not have is an `ArgumentError`: a run would advect, solve and
+    sum on it a distribution sampled at other places.
   * `UniformGrid(h, n)` has no nodes: enough for a scheme on a grid, not for
-    the driver, which needs the nodes for the cell widths, the default ions
-    and the modes.
+    the driver, which samples `f₀`, the default ions and the modes at them.
 
 `T` is `float` of the nodes' type and `h`'s: a Float32 grid stays Float32, a
 Rational or an integer one becomes Float64.
@@ -65,8 +66,8 @@ struct UniformGrid{T<:AbstractFloat, X<:Union{Nothing, Vector{T}}} <: AbstractGr
     # Every UniformGrid is built through here, and checked in `T`, as it holds
     # its spacing and nodes: a spacing can round to zero in `T`, nodes to equal
     # ones. With nodes, `h` has to be their spacing to rounding in the coarser
-    # of the two types: the field solve and the Courant numbers take `h`, the
-    # sums take the nodes. The nodes are classified in their source type, so
+    # of the two types: the field solve, the Courant numbers and the sums take
+    # `h`. The nodes are classified in their source type, so
     # Rational stays exact, and then checked again in `T` after conversion.
     function UniformGrid{T,X}(h, n, nodes) where {T<:AbstractFloat, X<:Union{Nothing, Vector{T}}}
         h_in = h
@@ -117,7 +118,7 @@ function UniformGrid(z::AbstractVector)
     _check_nodes(z)
     h, j = _uniform_spacing(z)
     j == 0 || _err_nonuniform(z, h, j)
-    return _uniform(h, z)
+    return _uniform(_mean_spacing(z), z)
 end
 
 # Nodes are checked in the constructor, in their source type and again in `T`.
@@ -130,8 +131,15 @@ end
     "h = $(repr(h)) ($Th) is not the spacing of the nodes, " *
     "$(repr(m)) ($Tm) on average, to their rounding"))
 
-# In the nodes' own arithmetic: exact for Rational nodes.
-_mean_spacing(z) = (z[end] - z[1])/(length(z) - 1)
+# In the nodes' own arithmetic, exact for Rational nodes, or for integers in
+# Float64. When the span overflows the nodes' type, divide the endpoints before
+# subtracting: `Float16.(-40000:10000:40000)` has spacing 10000 in every cell
+# but a span of 80000 that overflows Float16.
+function _mean_spacing(z)
+    d = _diff(z[end], z[1])
+    n = length(z) - 1
+    return isfinite(d) ? d/n : z[end]/n - z[1]/n
+end
 
 """
     NonUniformGrid(z::AbstractVector)
@@ -208,10 +216,13 @@ const CAP = 5e-3
 
 Whether the spacing `d` is `h` to rounding: `1e-10` of `h`, or 8 ulps of `scale`
 in `scale`'s own type -- the largest coordinate the spacings are differences of
--- but never more than [`CAP`](@ref) of `h`. NaN is never within rounding.
+-- but never more than [`CAP`](@ref) of `h`. A non-finite spacing is never
+within rounding: NaN or Inf, as an overflowed span makes.
 """
-_within_rounding(d, h, scale) =
-    d == h || abs(d - h) ≤ max(1e-10*abs(h), min(8eps(float(scale)), CAP*abs(h)))
+function _within_rounding(d, h, scale)
+    isfinite(d) && isfinite(h) || return false
+    return d == h || abs(d - h) ≤ max(1e-10*abs(h), min(8eps(float(scale)), CAP*abs(h)))
+end
 
 """
     _uniform_spacing(z) -> (h, j)
@@ -222,23 +233,32 @@ the first node `j` whose spacing is not that to rounding,
 one is.
 """
 function _uniform_spacing(z::AbstractVector)
-    h = z[2] - z[1]
+    h = _diff(z[2], z[1])
     scale = maximum(abs, z)
     for j in 2:length(z)-1
-        _within_rounding(z[j+1] - z[j], h, scale) || return (h, j)
+        _within_rounding(_diff(z[j+1], z[j]), h, scale) || return (h, j)
     end
     return (h, 0)
 end
+
+# A difference of nodes. Integer nodes are differenced in a wide integer type
+# before conversion: `Int8[-100, 0, 100]` spans 200, which Int8 wraps to -56,
+# and adjacent Int64 nodes above 2^53 collapse when both convert to Float64
+# before subtracting.
+_wide_int(a::Integer) = Int128(a)
+_wide_int(a::Union{Int128, UInt128, BigInt}) = BigInt(a)
+_diff(a, b) = a - b
+_diff(a::Integer, b::Integer) = float(_wide_int(a) - _wide_int(b))
 
 """
     grid(z)
 
 The grid `z` is: itself for an [`AbstractGrid1D`](@ref), and for a vector of
 nodes or a range a [`UniformGrid`](@ref) if every spacing is the first to
-rounding and a [`NonUniformGrid`](@ref) otherwise. A range's spacing is its
-`step`; its nodes are checked, collected in its float type, since they are
-where the run takes its cell widths, its default ions and its modes. This is
-where the package decides that a vector is uniform, and the only place.
+rounding and a [`NonUniformGrid`](@ref) otherwise. A vector's spacing is its
+mean; a range's is its `step`, and its nodes are checked, collected in its
+float type, since they are where the run samples its data. This is where the
+package decides that a vector is uniform, and the only place.
 
 Rounding is `1e-10` of the first spacing, or 8 ulps of the largest node in the
 nodes' own type, whichever is more, and never more than 0.5% of a cell: the
@@ -263,7 +283,80 @@ end
 function grid(z::AbstractVector)
     _check_nodes(z)
     h, j = _uniform_spacing(z)
-    return j == 0 ? _uniform(h, z) : NonUniformGrid(z)
+    return j == 0 ? _uniform(_mean_spacing(z), z) : NonUniformGrid(z)
+end
+
+# Lazy nodes and cell widths of a range, so a collision hook built from a range
+# allocates nothing: a uniform range's widths are its spacing, a non-uniform
+# one's are `cell_widths` of its nodes.
+struct RangeNodes{T, R<:AbstractRange} <: AbstractVector{T}
+    r::R
+end
+RangeNodes{T}(r::R) where {T, R<:AbstractRange} = RangeNodes{T, R}(r)
+Base.size(x::RangeNodes) = (length(x.r),)
+Base.IndexStyle(::Type{<:RangeNodes}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(x::RangeNodes{T}, i::Int) where {T} = T(x.r[i])
+Base.dataids(::RangeNodes) = ()
+
+struct RangeCellWidths{T, R<:AbstractRange} <: AbstractVector{T}
+    r::R
+    h::T       # positive: the uniform spacing; zero: `cell_widths` of the nodes
+end
+RangeCellWidths{T}(r::R, h) where {T, R<:AbstractRange} = RangeCellWidths{T, R}(r, T(h))
+Base.size(w::RangeCellWidths) = (length(w.r),)
+Base.IndexStyle(::Type{<:RangeCellWidths}) = IndexLinear()
+Base.@propagate_inbounds function Base.getindex(w::RangeCellWidths{T}, i::Int) where {T}
+    w.h > zero(T) && return w.h
+    r, n = w.r, length(w.r)
+    return i == 1 ? _diff(T(r[2]), T(r[1])) :
+           i == n ? _diff(T(r[n]), T(r[n-1])) :
+                    _diff(T(r[i+1]), T(r[i-1]))/2
+end
+Base.dataids(::RangeCellWidths) = ()
+
+# The spacing `grid(r)` gives the range `r`, or `zero(T)` when its grid is
+# non-uniform, without collecting its nodes; `nothing` when `grid(r)` has to
+# classify the range or throw.
+function _range_grid_spacing(r::AbstractRange)
+    _check_nodes(r)
+    T = float(eltype(r))
+    n = length(r)
+    x1, xn = T(r[1]), T(r[end])
+    (isfinite(x1) && isfinite(xn) && xn > x1) || return nothing
+    prev = x1
+    for j in 3:n
+        cur = T(r[j])
+        (isfinite(cur) && cur > prev) || return nothing
+        prev = cur
+    end
+    scale = max(abs(x1), abs(xn))
+    hfirst = _diff(T(r[2]), x1)
+    uniform = isfinite(hfirst)
+    if uniform
+        for j in 2:n-1
+            if !_within_rounding(_diff(T(r[j+1]), T(r[j])), hfirst, scale)
+                uniform = false
+                break
+            end
+        end
+    end
+    if uniform
+        h = T(step(r))
+        (isfinite(h) && h > 0) || return nothing
+        span = _diff(xn, x1)
+        m = isfinite(span) ? span/(n-1) : xn/(n-1) - x1/(n-1)
+        _same_width(h, m, _rtol(T), scale) || return nothing
+        return h
+    end
+    # Non-uniform: every width `cell_widths` would compute has to be finite and
+    # positive, as `NonUniformGrid` checks.
+    for i in 1:n
+        wi = i == 1 ? _diff(T(r[2]), x1) :
+             i == n ? _diff(xn, T(r[n-1])) :
+                      _diff(T(r[i+1]), T(r[i-1]))/2
+        (isfinite(wi) && wi > 0) || return nothing
+    end
+    return zero(T)
 end
 
 function _check_nodes(z)
@@ -287,7 +380,7 @@ end
     "as NonUniformGrid(; widths), or a uniform spacing as (h, n)"))
 
 @noinline _err_nonuniform(z, h, j) = throw(ArgumentError(
-    "the nodes are not uniformly spaced: spacing $(z[j+1] - z[j]) at node $j, " *
+    "the nodes are not uniformly spaced: spacing $(_diff(z[j+1], z[j])) at node $j, " *
     "$h at node 1; NonUniformGrid takes them, or grid(z) decides"))
 
 # ------------------------------------------------------------------ accessors
@@ -326,10 +419,10 @@ spacing(g::UniformGrid) = g.h
 """
     widths(g)
 
-The width of each cell implied by the grid's spacing: `h` for every cell of a
-[`UniformGrid`](@ref), a vector built on each call; the widths a
-[`NonUniformGrid`](@ref) holds. For the cell widths the sums use, take
-[`cell_widths`](@ref) when the grid has nodes.
+The width of each cell: `h` for every cell of a [`UniformGrid`](@ref), a
+vector built on each call; the widths a [`NonUniformGrid`](@ref) holds. These
+are the cell widths a run on the grid sums with, and what
+[`cell_widths`](@ref) gives of a grid.
 """
 widths(g::UniformGrid) = fill(g.h, g.n)
 widths(g::NonUniformGrid) = g.widths
@@ -346,14 +439,20 @@ narrowest(g::NonUniformGrid) = g.hmin
     cell_widths(z)
     cell_widths(g::AbstractGrid1D)
 
-The width each node of the grid `z` stands for: the spacing at the two ends,
-and half the distance between its neighbours inside. These are the weights of
-the sums `Σ f ΔvΔx` that the flux-form schemes conserve. A floating-point grid
-gets widths of its own element type. Of a grid, the widths of its nodes when it
-has them, else its [`widths`](@ref).
+The width each node of the vector `z` stands for: the spacing at the two ends,
+and half the distance between its neighbours inside, the weights that a
+`PFCNonUniform` built on them conserves `Σ f Δv` with. A floating-point vector
+gets widths of its own element type, and integer nodes are differenced in a
+wide integer type before conversion to Float64. Of a grid, its [`widths`](@ref),
+which the driver sums with: on a uniform grid its spacing in every cell, which
+the node differences round about in the last bits. Of a range, those of
+[`grid`](@ref)`(r)`: its step in every cell if it is uniform.
 """
-cell_widths(z::AbstractVector) = vcat([z[2]-z[1]], (z[3:end] - z[1:end-2])/2, [z[end]-z[end-1]])
-cell_widths(g::AbstractGrid1D) = hasnodes(g) ? cell_widths(g.nodes) : widths(g)
+cell_widths(z::AbstractVector) = vcat([_diff(z[2], z[1])],
+                                      _diff.(z[3:end], z[1:end-2]) ./ 2,
+                                      [_diff(z[end], z[end-1])])
+cell_widths(r::AbstractRange) = widths(grid(r))
+cell_widths(g::AbstractGrid1D) = widths(g)
 
 # ----------------------------------------------------------- the same grid
 

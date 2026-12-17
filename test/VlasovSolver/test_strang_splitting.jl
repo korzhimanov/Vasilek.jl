@@ -2,7 +2,8 @@ using Vasilek
 using Vasilek: StrangSplitting
 using Vasilek.StrangSplitting: strang_step!, Collide
 using Vasilek.Advection: nsubsteps, substep_bound
-using Vasilek.Grids: grid, spacing
+using Vasilek.Grids: grid, spacing, cell_widths
+using Vasilek.Collisions: GridNodes
 using FFTW
 using LinearAlgebra: mul!
 
@@ -328,9 +329,9 @@ end
         cw = Vasilek.Grids.cell_widths
         x₃₂ = Float32.(collect(range(π/8; step = π/8, length = 64)))
         @test maximum(cw(x₃₂)) != minimum(cw(x₃₂))
-        @test spacing(OnGrid(Upwind(), grid(x₃₂)).grid) === x₃₂[2] - x₃₂[1]
+        @test spacing(OnGrid(Upwind(), grid(x₃₂)).grid) === (x₃₂[end] - x₃₂[1])/63    # the mean spacing
         far = collect(1e6 .+ (0:63)*0.1)
-        @test spacing(OnGrid(LaxWendroff(), grid(far)).grid) === far[2] - far[1]
+        @test spacing(OnGrid(LaxWendroff(), grid(far)).grid) === (far[end] - far[1])/63
         let og = OnGrid(Upwind(), grid(far))
             @test OnGrid(og, grid(far)) === og
             # the spacing written, to the nodes' rounding: the first difference is
@@ -361,7 +362,8 @@ end
         p₃₂ = PFCNonUniform{Float32, true}(fill(0.05, 8), fill(2.0, 8), 0.05, 0.0, 1.0)
         @test substep_bound(OnGrid(p₃₂, 0.05, 8)) === 0.05f0
         @test_throws ArgumentError OnGrid(p₃₂, 0.05 + 1e-6, 8)
-        @test OnGrid(PFCNonUniform(cw(far); fmin = 0, fmax = 1), grid(far)) isa OnGrid
+        @test OnGrid(PFCNonUniform(grid(far); fmin = 0, fmax = 1), grid(far)) isa OnGrid
+        @test_throws ArgumentError OnGrid(PFCNonUniform(cw(far); fmin = 0, fmax = 1), grid(far))
         Δz = [0.5 + 0.3sin(2π*i/16) for i in 1:16]
         p = PFCNonUniform(Δz; fmin = 0.0, fmax = 1.0)
         @test OnGrid(p).grid.widths === p.Δx                         # its own, shared
@@ -456,6 +458,61 @@ end
         g = copy(f₀)
         strang_step!(f, sx, sv, cx, cv, workspace(sx, sv, f, BGK(0.5f0)), Collide(op, v, Δt))
         @test f == strang_step!(g, sx, sv, cx, cv, workspace(sx, sv, g, op), Collide(op, v, Δt))
+
+        # A range is handed the grid's widths through GridNodes, as cell_widths(r)
+        # is. A BGK step on a Float32 range keeps its mass to 1e-14; on the
+        # nodes' own differences it lost 2.6e-10 on this mixture.
+        r = range(-6f0, 6f0; length = 81)
+        mix = [(exp(-(Float64(u) - 2)^2/2) + exp(-(Float64(u) + 2)^2/2))/(2sqrt(2π))
+               for u in r]
+        href = Collide(op, grid(r), 0.1)
+        hrange = Collide(op, r, 0.1)
+        @test hrange.v isa GridNodes && hrange.v == href.v
+        w = cell_widths(r)
+        m0 = sum(mix .* w)
+        dest = similar(mix)
+        collide!(dest, mix, op, hrange.v, 0.1, workspace(op, length(r), Float64))
+        @test abs(sum(dest .* w) - m0)/abs(m0) < 1e-14
+        # A plain vector of nodes still takes the nodes' own cell widths.
+        @test Collide(op, collect(r), 0.1).v isa Vector{Float32}
+        # A non-uniform range carries its grid's cell widths lazily, as the
+        # grid's nodes do.
+        rn = range(Float16(-4), Float16(4); length = 41)
+        @test grid(rn) isa NonUniformGrid
+        hn, hgn = GridNodes(rn), GridNodes(grid(rn))
+        @test collect(hn) == collect(hgn)
+        @test [Vasilek.Collisions._width(hn, i) for i in eachindex(hn)] ==
+              [Vasilek.Collisions._width(hgn, i) for i in eachindex(hgn)]
+        # A range that collapses in T falls through to grid(r) and its error.
+        @test_throws ArgumentError GridNodes(2^53:2^53+2)
+    end
+
+    @testset "a range collision hook allocates nothing" begin
+        # A range is wrapped lazily by GridNodes: both the grid path and a
+        # uniform or non-uniform range build the hook, and a whole step with
+        # it, without allocating.
+        nx = 8
+        sx, sv = Upwind(), Upwind()
+        op = BGK(0.5)
+        function hook_bytes(step, a)
+            step(a)
+            b = typemax(Int)
+            for _ in 1:5
+                b = min(b, @allocated step(a))
+            end
+            return b
+        end
+        for r in (range(-6f0, 6f0; length = 81), range(-6f0, 6f0; length = 801),
+                  range(Float16(-4), Float16(4); length = 41))
+            g = grid(r)
+            f = zeros(Float64, nx, length(r))
+            cx = zeros(Float64, length(r))
+            cv = zeros(Float64, nx)
+            ws = workspace(sx, sv, f, op)
+            step(a) = strang_step!(f, sx, sv, cx, _ -> cv, ws, Collide(op, a, 0.1))
+            @test hook_bytes(step, g) == 0
+            @test hook_bytes(step, r) == 0
+        end
     end
 
     @testset "strang_step! checks its shapes" begin
