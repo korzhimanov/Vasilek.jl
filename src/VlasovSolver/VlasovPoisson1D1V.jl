@@ -10,7 +10,9 @@ that no user could run a Landau damping problem without copying it.
 """
 module VlasovPoisson1D1V
 
-using ..Advection: AbstractAdvection1D, PFCNonUniform, OnGrid, _outward, _roundoff, _within_rounding,
+using ..Grids: AbstractGrid1D, UniformGrid, NonUniformGrid, grid, hasnodes, spacing, widths, cell_widths,
+              _uniform_spacing
+using ..Advection: AbstractAdvection1D, PFCNonUniform, OnGrid, _outward, _roundoff,
                    Upwind, Godunov, PiecewiseConstant, PiecewiseLinear, VanLeer, Superbee,
                    SemiLagrangian, LinearSpline, PFC
 using ..StrangSplitting: strang_step!, Collide
@@ -27,10 +29,11 @@ Spectral Poisson solve on a uniform periodic `x` grid, returning `(e, ρ) -> e`
 with `∂e/∂x = ρ`: [`PoissonFFT1D`](@ref) with its centred derivative and a
 workspace of its own.
 
-The grid is checked to be uniform to rounding: each spacing must match the
-first to 1e-10 of it or to 8 ulps of the largest coordinate, whichever is more,
-the rule [`OnGrid`](@ref) takes a uniform scheme's grid by. A stretched grid
-would otherwise get a field from its first spacing alone.
+`x` is a grid, a range or a vector of nodes, and has to be a
+[`UniformGrid`](@ref Vasilek.Grids.UniformGrid) as [`grid`](@ref
+Vasilek.Grids.grid) classifies it: a vector's spacings each the first to
+rounding. A stretched grid would otherwise get a field from its first spacing
+alone. The spacing is the grid's: a range's `step`, a vector's mean spacing.
 """
 function make_poisson(x)
     p = uniform_poisson(x)
@@ -38,28 +41,25 @@ function make_poisson(x)
     return (e, ρ) -> solve!(e, ρ, p, ws)
 end
 
-# `make_poisson`'s check and solver without the closure, for the driver, which
-# keeps the solver and its workspace in its `FieldSolve`.
-function uniform_poisson(x)
-    length(x) ≥ 2 || throw(ArgumentError("the x grid needs at least 2 points, got $(length(x))"))
-    Δx = x[2] - x[1]
-    scale = maximum(abs, x)
-    for j in 2:length(x)-1    # to rounding, by `OnGrid`'s rule; see above
-        _within_rounding(x[j+1] - x[j], Δx, scale) || throw(ArgumentError(
-            "the Poisson solve needs a uniform x grid: spacing $(x[j+1] - x[j]) at node $j, $Δx at node 1"))
+# `make_poisson`'s solver without the closure, for the driver, which keeps the
+# solver and its workspace in its `FieldSolve`.
+uniform_poisson(x) = uniform_poisson(grid(x))
+uniform_poisson(g::UniformGrid) = PoissonFFT1D(g.n, g.h)
+uniform_poisson(g::NonUniformGrid) = _err_nonuniform_x(g)
+
+# The one refusal of a non-uniform x, whatever scheme_x: the field solve needs a
+# spacing. Names the first node off, where the grid has nodes.
+@noinline function _err_nonuniform_x(g::NonUniformGrid)
+    h, j = hasnodes(g) ? _uniform_spacing(g.nodes) : (nothing, 0)
+    detail = if j > 0
+        z = g.nodes
+        "spacing $(z[j+1] - z[j]) at node $j, $h at node 1"
+    else    # a NonUniformGrid as given, its nodes uniform or none
+        "x is a NonUniformGrid of $(length(g)) cells of widths $(extrema(g.widths)); " *
+        "grid(x) or UniformGrid(x) makes a UniformGrid of uniform nodes"
     end
-    return PoissonFFT1D(length(x), Δx)
+    throw(ArgumentError("the Poisson solve needs a uniform x grid: " * detail))
 end
-
-"""
-    cell_widths(z)
-
-The width each node of the grid `z` stands for: the spacing at the two ends,
-and half the distance between its neighbours inside. These are the weights of
-the sums `Σ f ΔvΔx` that the flux-form schemes conserve. A floating-point grid
-gets widths of its own element type.
-"""
-cell_widths(z) = vcat([z[2]-z[1]], (z[3:end] - z[1:end-2])/2, [z[end]-z[end-1]])
 
 
 """
@@ -90,9 +90,10 @@ mode_amplitude(e, x, k) = 2*sum(e[j]*cis(-k*x[j]) for j in eachindex(x))/length(
 
 Whether `scheme` keeps data that starts inside `[lo, hi]` inside it, to
 round-off: what [`vlasov_poisson`](@ref) asks of a scheme given for one
-direction while the other is left to its default, a `PFCNonUniform` built on
-`[0, maximum(f)]` that refuses a line outside them by more than round-off and
-takes one within it ([`_check_bounds`](@ref Vasilek.Advection._check_bounds)).
+direction while the other is left to its default, a `PFC` or `PFCNonUniform`
+built on `[0, maximum(f)]` that refuses a line outside them by more than
+round-off and takes one within it
+([`_check_bounds`](@ref Vasilek.Advection._check_bounds)).
 
 True for the schemes that keep their data between its own extrema -- `Upwind`,
 `Godunov` with a constant reconstruction or a limiter, the linear
@@ -118,8 +119,9 @@ function keeps_bounds(s::Union{PFC, PFCNonUniform}, lo, hi)
 end
 
 @noinline _err_negative(m) = throw(DomainError(m,
-    "f has a value below 0, the lower bound of the PFCNonUniform a direction left to its " *
-    "default gets. Pass both schemes for data that is not a distribution"))
+    "f has a value below 0, the lower bound of the default a direction left to it gets, " *
+    "PFC on a uniform grid and PFCNonUniform on a non-uniform one. Pass both schemes " *
+    "for data that is not a distribution"))
 
 # A scheme given, out of the `OnGrid` it may come in.
 _inner(s) = s
@@ -174,10 +176,10 @@ function refuse_unbounded(given, name, other, bound)
     keeps_bounds(given, 0.0, bound) && return nothing
     throw(ArgumentError(
         "$name = $(sprint(show, given)) may take f outside [0, $bound], " *
-        "the bounds of the PFCNonUniform that $other defaults to, which stops the run at " *
+        "the bounds of the PFC or PFCNonUniform that $other defaults to, which stops the run at " *
         "the first line handed to it outside them by more than round-off. Pass $other as " *
         "well: the same scheme, " *
-        "or a PFCNonUniform with bounds both sweeps keep (fmin = -Inf, fmax = Inf for none)"))
+        "or a PFC or PFCNonUniform with bounds both sweeps keep (fmin = -Inf, fmax = Inf for none)"))
 end
 
 """
@@ -189,14 +191,22 @@ Strang-split electrostatic Vlasov–Poisson for electrons over fixed ions, from
 `collisions` is a collision operator. Units are those of
 `docs/src/normalization.md`.
 
-  * `x`: a periodic grid, uniform (checked). `v`: any grid, uniform or not.
+  * `x`, `v`: grids -- `UniformGrid`s or `NonUniformGrid`s of
+    [`Vasilek.Grids`](@ref Vasilek.Grids), ranges, or vectors of nodes, which
+    [`grid`](@ref Vasilek.Grids.grid) classifies. `x` is periodic and has to
+    be uniform, for the field solve; `v` may be either, and a scheme that takes
+    a Courant number is refused on a non-uniform one. Both need their nodes
+    for the default ions, the modes and the recorded profiles.
   * `t`: at least two times; steps may differ.
   * `scheme_x`, `scheme_v`: advection schemes, or functions of the starting `f`
-    that return one. Both default to `PFCNonUniform` on their grid, in Float64
-    at least, bounded by `[0, maximum(f)]` (below only with `collisions`), and
-    beside a given `PFC` or `PFCNonUniform` by its own bounds too; each is put
-    on its grid by [`OnGrid`](@ref), which takes the step as a
-    displacement and splits one wider than a cell.
+    that return one. Both default to `PFC` on a uniform grid and to
+    `PFCNonUniform` on a non-uniform one, in Float64 at least, bounded by
+    `[0, maximum(f)]` (below only with `collisions`), and beside a given `PFC`
+    or `PFCNonUniform` by its own bounds too. Each is put on its grid by
+    [`OnGrid`](@ref), which takes the step as a displacement and splits one
+    wider than a cell: a default `PFCNonUniform` on its own widths, the grid's,
+    any other scheme, the default `PFC` among them, on the grid,
+    `OnGrid(scheme, grid(x))`.
   * `nᵢ`: the ion density over `x`; by default the Maxwellian's `Σ M Δv`,
     uniform. The ions are used as given, in the cell widths' type, and never
     rescaled.
@@ -251,7 +261,7 @@ a negative one is a `DomainError` before the first step, whichever scheme is
 given beside the default, once that scheme is not refused for itself as above. A
 given checked `PFC` or `PFCNonUniform` has to hold `f₀` inside its own bounds
 too, to round-off at the scale of each bound, which holds a bound at 0 exactly,
-or the call throws an `ArgumentError` then. Pass both schemes, or a
+or the call throws an `ArgumentError` then. Pass both schemes, or a `PFC` or
 `PFCNonUniform` with bounds both sweeps keep (`fmin = -Inf, fmax = Inf` for
 none), for the other direction. With `collisions` the defaults have no upper
 bound, since a collision step can raise a line's peak above `maximum(f)`.
@@ -277,8 +287,10 @@ end
 """
     Problem
 
-What a run of [`vlasov_poisson`](@ref) is, fixed for the whole run: the grids
-`x` and `v` as given, their cell widths `Δx` and `Δv`, the ion density `nᵢ`,
+What a run of [`vlasov_poisson`](@ref) is, fixed for the whole run: the nodes
+`x` and `v`, their grids `gx` and `gv` ([`UniformGrid`](@ref
+Vasilek.Grids.UniformGrid) for `x`), their cell widths `Δx` and `Δv`, the ion
+density `nᵢ`,
 the two schemes on their grids, `ox` and `ov` ([`OnGrid`](@ref)s), the collision
 operator or `nothing`, and the wavenumbers of the modes recorded. Built by
 [`setup`](@ref).
@@ -287,9 +299,11 @@ operator or `nothing`, and the wavenumbers of the modes recorded. Built by
 they are set against is.
 """
 struct Problem{W<:AbstractFloat, X<:AbstractVector, V<:AbstractVector,
-               SX<:OnGrid, SV<:OnGrid, C, M}
+               GX<:UniformGrid, GV<:AbstractGrid1D, SX<:OnGrid, SV<:OnGrid, C, M}
     x::X
     v::V
+    gx::GX
+    gv::GV
     Δx::Vector{W}
     Δv::Vector{W}
     nᵢ::Vector{W}
@@ -407,9 +421,18 @@ step: `(prob, state, hist)`, a [`Problem`](@ref), a [`State`](@ref) holding `f�
 as the run starts from it (rescaled if `renormalize`), and [`Histories`](@ref)
 for `length(t)` entries. Every argument is checked here, and every buffer the
 steps use is allocated here.
+
+`x` and `v` become grids first, `grid(x)` and `grid(v)`, and the run takes
+their nodes in the grids' type: a Rational or an integer grid runs in Float64.
 """
-function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants = false,
-               modes = (), nᵢ = nothing, renormalize = nᵢ === nothing, collisions = nothing)
+setup(x, v, f₀, t; kw...) = _setup(grid(x), grid(v), f₀, t; kw...)
+
+_setup(gx::NonUniformGrid, gv::AbstractGrid1D, f₀, t; kw...) = _err_nonuniform_x(gx)
+
+function _setup(gx::UniformGrid, gv::AbstractGrid1D, f₀, t; scheme_x = nothing,
+                scheme_v = nothing, invariants = false, modes = (), nᵢ = nothing,
+                renormalize = nᵢ === nothing, collisions = nothing)
+    x, v = _nodes(gx, :x), _nodes(gv, :v)
     # Every history entry k is taken during step k, and the last one is copied
     # from the one before: a single time has no step to take one in.
     length(t) ≥ 2 || throw(ArgumentError(
@@ -418,7 +441,10 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     # scratch does: a Float32 or a Rational grid under Float64 `f` takes neither
     # its sums nor its default schemes out of Float64.
     T = float(eltype(f₀))
-    Δx₀, Δv₀ = cell_widths(x), cell_widths(v)
+    # The grids' widths: a uniform grid's spacing in every cell. Taken from the
+    # grids, not through `cell_widths`, so that the sums do not depend on how a
+    # grid's cell widths follow its nodes.
+    Δx₀, Δv₀ = widths(gx), widths(gv)
     W = promote_type(T, eltype(Δx₀), eltype(Δv₀))
     Δx, Δv = convert(Vector{W}, Δx₀), convert(Vector{W}, Δv₀)
 
@@ -440,9 +466,9 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     # line's own, so the upper bound is not the run's to keep: the defaults then
     # bound `f` below only.
     bound = collisions === nothing ? maximum(f) : Inf
-    gx, gv = _given(scheme_x, f, :scheme_x), _given(scheme_v, f, :scheme_v)
-    alone = (gx === nothing) != (gv === nothing)    # a given scheme beside a default
-    g = gx === nothing ? gv : gx
+    givenx, givenv = _given(scheme_x, f, :scheme_x), _given(scheme_v, f, :scheme_v)
+    alone = (givenx === nothing) != (givenv === nothing)    # a given scheme beside a default
+    g = givenx === nothing ? givenv : givenx
     # A default stops the run at the first line it is handed outside its bounds
     # by more than round-off; a scheme given for the other direction that need
     # not keep them is refused here instead, before the first step, whatever
@@ -450,14 +476,14 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     # left a line an ulp past them, which the default refused: a waterbag with
     # its own ions under a `SemiLagrangian(LinearSpline())` x sweep stopped on
     # its first step. The default takes that ulp now.
-    alone && refuse_unbounded(g, gx === nothing ? :scheme_v : :scheme_x,
-                              gx === nothing ? :scheme_x : :scheme_v, bound)
+    alone && refuse_unbounded(g, givenx === nothing ? :scheme_v : :scheme_x,
+                              givenx === nothing ? :scheme_x : :scheme_v, bound)
     # A default takes round-off past its bounds from a step, and would take a
     # negative `f₀` within it for round-off too, clamped to 0 unreported: `f₀`
     # is checked exactly here, as the default's first call checked it, and
     # before the schemes given are held to it, so that a negative `f₀` beside a
     # default is the same `DomainError` whichever scheme is given.
-    if gx === nothing || gv === nothing
+    if givenx === nothing || givenv === nothing
         m = minimum(f)
         m < 0 && _err_negative(m)
     end
@@ -466,8 +492,8 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     # where it is too: a Float32 one at `maximum(f)` rounded up took a line 4e7
     # ulps of Float64 past it, which the default refused. One that does not hold
     # `f₀` is refused.
-    gx === nothing || refuse_narrow(gx, :scheme_x, f)
-    gv === nothing || refuse_narrow(gv, :scheme_v, f)
+    givenx === nothing || refuse_narrow(givenx, :scheme_x, f)
+    givenv === nothing || refuse_narrow(givenv, :scheme_v, f)
     lo, hi = 0.0, alone ? _beside(_inner(g), bound) : bound
     # The defaults are Float64 at least, as the step works the line (`work`
     # below), for precision and for the mass: a Float32 one rounds each flux
@@ -475,18 +501,27 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     # Float32 ulp its clamp cuts from the mass. Worked in Float32, one subnormal
     # below 0 at the edge of a plateau stopped 13 of 24 runs before a checked
     # call took round-off; `docs/src/driver-notes.md`.
-    default(widths) = PFCNonUniform(convert(Vector{promote_type(Float64, eltype(widths))}, widths);
-                                    fmin = lo, fmax = hi)
-    sx = gx === nothing ? default(Δx) : gx
-    sv = gv === nothing ? default(Δv) : gv
+    # On a uniform grid the default is PFC, the scheme PFCNonUniform is on equal
+    # widths with its limiter coefficient 2, and without the widths: the same
+    # step to 1-2 ulps, in a third to a half of the time; on a non-uniform grid,
+    # PFCNonUniform on the grid's widths. `docs/src/driver-notes.md`. The type
+    # comes from the widths' and not from a variable the closure would capture,
+    # which Julia 1.10 holds as a `DataType`, and the defaults would not infer.
+    # The grid carries the promoted spacing too: the default works in Float64
+    # at least, and a Float32 spacing rounded `a/h = 0.3f0/0.1f0` to 3 in both
+    # the substep count and the Courant number, where the previous default's
+    # Float64 widths split it into 4 sub-steps, 0.5 of the peak apart.
+    default(z::UniformGrid, Δ::AbstractVector{U}) where {U} =
+        OnGrid(PFC{promote_type(Float64, U), true}(lo, hi),
+               UniformGrid(convert(promote_type(Float64, U), spacing(z)), length(z)))
+    default(z::NonUniformGrid, Δ::AbstractVector{U}) where {U} =
+        OnGrid(PFCNonUniform(convert(Vector{promote_type(Float64, U)}, Δ); fmin = lo, fmax = hi))
 
     # Each scheme on its grid, taking a displacement and splitting a step wider
-    # than a cell; a uniform scheme on a non-uniform grid is refused here. To the
-    # rounding of the coordinates, in their own type, which the widths in `W` no
-    # longer show: Float32 coordinates under Float64 `f`, and a grid far from
-    # the origin, were refused for it.
-    ox = OnGrid(sx, Δx; scale = maximum(abs, x))
-    ov = OnGrid(sv, Δv; scale = maximum(abs, v))
+    # than a cell: a default as above, a given scheme on the grid, where one
+    # that takes a Courant number is refused on a non-uniform `v`.
+    ox = givenx === nothing ? default(gx, Δx) : OnGrid(givenx, gx)
+    ov = givenv === nothing ? default(gv, Δv) : OnGrid(givenv, gv)
     # The step runs on `f[x, v]`, whose columns are the x lines, and sweeps v over
     # the transpose it keeps. The lines are worked in Float64 at least and
     # rounded into `f` once a step, whatever `f`'s own type; see the defaults.
@@ -495,7 +530,7 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     ws = workspace(ox, ov, fxv, collisions, work)
 
     Nx, Nv = length(x), length(v)
-    poisson = uniform_poisson(x)
+    poisson = uniform_poisson(gx)
     # One scratch matrix, reused: the density, the energy and the four
     # invariants are sums over arrays the shape of `f`, and allocating a
     # temporary per sum per step dominated the step itself.
@@ -514,8 +549,15 @@ function setup(x, v, f₀, t; scheme_x = nothing, scheme_v = nothing, invariants
     hist = Histories(history(), history(), invariant(), invariant(), invariant(),
                      invariant(), invariant(), invariant(),
                      isempty(modes) ? nothing : zeros(Complex{T}, Nt, length(modes)))
-    return Problem(x, v, Δx, Δv, ions, ox, ov, collisions, modes), state, hist
+    return Problem(x, v, gx, gv, Δx, Δv, ions, ox, ov, collisions, modes), state, hist
 end
+
+# The nodes the driver takes the default ions, the modes and the recorded
+# profiles at.
+_nodes(g::AbstractGrid1D, name) = hasnodes(g) ? g.nodes : throw(ArgumentError(
+    "vlasov_poisson needs the nodes of $name for the default ions, the modes " *
+    "and the recorded profiles, and $g has none: build it from them, as a " *
+    "range, a vector or UniformGrid(h, nodes)"))
 
 """
     step!(state, prob, Δt)
@@ -528,7 +570,8 @@ the result. Allocates nothing that grows with the grid.
 function step!(s::State, p::Problem, Δt)
     s.field.Δt = Δt
     @. s.αx = p.v*Δt
-    hook = p.collisions === nothing ? nothing : Collide(p.collisions, p.v, Δt)
+    # on the grid, so that a line is collided on the widths the run sums with
+    hook = p.collisions === nothing ? nothing : Collide(p.collisions, p.gv, Δt)
     strang_step!(s.fxv, p.ox, p.ov, s.αx, s.field, s.ws, hook)
     # Back to `f[v, x]`, so that every sum below runs in the order it always
     # has: summed over `[x, v]` the same terms round differently.

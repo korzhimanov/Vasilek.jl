@@ -58,6 +58,10 @@ using Vasilek
         # then stop its first step with a TypeError from `if Checked`
         @test_throws ArgumentError PFC{Float64, 3}(0.0, 2.0)
         @test PFC{Float64, true}(0.0, 2.0) === PFC(fmin = 0.0, fmax = 2.0)
+        # `checked` is a value, and it has to reach the type, as for
+        # `PFCNonUniform` below: without `@constprop :aggressive` the call
+        # inferred as `PFC{Float64}` on Julia 1.10.
+        @test (@inferred PFC(fmin = 0.0, fmax = 2.0)) isa PFC{Float64, true}
     end
 
     @testset "a constant line at fmax stays constant, to the bit" begin
@@ -130,7 +134,7 @@ end
     M = 1/sqrt(2π)
     u = [uniform() for _ in 1:33]
     line = [u[2i-1] < 0.5 ? M : M*(1 - 1e-12*u[2i]) for i in 1:16]
-    og = OnGrid(Godunov(PiecewiseLinear(), Superbee()), fill(0.5, 16))
+    og = OnGrid(Godunov(PiecewiseLinear(), Superbee()), 0.5, 16)
     above = advect!(similar(line), line, og, 32*(2u[end] - 1))
     @test maximum(above) == M + 42eps(M)
     for p in (PFC(fmin = 0.0, fmax = M), PFCNonUniform(fill(0.5, 16); fmin = 0.0, fmax = M))
@@ -212,8 +216,8 @@ end
     @test maximum(out) ≤ M
 end
 
-# `Godunov` partners the driver's default `PFCNonUniform`, which refuses a line
-# an ulp above its bound, and `keeps_bounds` vouches for it with a constant
+# `Godunov` partners the driver's default, then a `PFCNonUniform`, which refused a
+# line an ulp above its bound, and `keeps_bounds` vouches for it with a constant
 # reconstruction or a limiter. It added a cell's inflow and subtracted its
 # outflow in turn, and on a constant line of 16 cells the two roundings left
 # the line an ulp above itself: at 492 of these 2001 Courant numbers from
@@ -648,7 +652,7 @@ end
     @test wide == advect!(similar(src), src, p32, 0.02)
     # `OnGrid`'s sub-steps read the line back from its buffer, refused on every
     # call alike, three sub-steps or one.
-    og32, og64 = OnGrid(Upwind(), fill(0.05f0, N)), OnGrid(Upwind(), Float64.(fill(0.05f0, N)))
+    og32, og64 = OnGrid(Upwind(), 0.05f0, N), OnGrid(Upwind(), Float64(0.05f0), N)
     @test workspace(og32, N).buffer isa Vector{Float32}     # the grid's type, by default
     for α in (0.12, 0.02)
         @test_throws ArgumentError advect!(similar(src), src, og32, α, workspace(og32, N))

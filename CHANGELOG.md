@@ -16,6 +16,13 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Breaking
 
+- **A grid whose spacings differ by over 0.5% of a cell is not uniform, whatever its
+  rounding**: a scheme that takes a Courant number is refused on it, and an `x` of it under
+  any schemes. A Float32 `x` of 10⁵ cells from 0 may be such a grid, depending on its
+  length and on how its nodes were built. Driver notes, "Grids".
+- **`OnGrid` takes a grid or a range, not a vector**: cell widths and `scale` are gone,
+  a vector of nodes goes through `grid(z)`, `fill(h, n)` is `(h, n)`, and `og.h`, `og.n`
+  are `og.grid`. Migration guide, "Grids".
 - **`advect!` and `collide!` refuse a workspace narrower than the data**, as a Float32
   grid's `PFCNonUniform` or `OnGrid` and `BGK(0.5f0)` build, and `collide!` arguments that
   share memory. Migration guide, "Workspaces" and "Collisions".
@@ -55,7 +62,10 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Added
 
-- **`VlasovMaxwell`, relativistic 1D1P Vlasov–Maxwell** for any number of species with the
+- **Grids are types, in `Vasilek.Grids`**: `UniformGrid`, `NonUniformGrid`, and `grid(z)`,
+  the one place a vector of nodes is classified; the driver, `OnGrid` and `make_poisson`
+  dispatch on them, and a range keeps its step. `test/test_grids.jl`; driver notes, "Grids".
+- **`VlasovMaxwell`, relativistic 1D1P Vlasov-Maxwell** for any number of species with the
   transverse canonical momentum conserved, the laser through `Yee1D`, `Eₓ` by Ampère from
   the face fluxes, so Gauss's law holds to round-off while the momentum sweeps conserve each
   column's charge (charge removed at the momentum ends or by `cut` leaves a residual,
@@ -67,7 +77,7 @@ guide `docs/src/migration-0.2.md`, or a test.
 - **`CLAUDE.md` and a SessionStart hook for Claude Code cloud sessions**: the
   commands and the rules for changes; `.claude/hooks/session-start.sh` installs
   the latest Julia through `juliaup` and instantiates every environment.
-- **`OnGrid(scheme, Δz)`, exported: a scheme on its grid**, taking a
+- **`OnGrid(scheme, grid)`, exported: a scheme on its grid**, taking a
   displacement and splitting a step wider than a cell; `line_advector` as a
   value. `test/VlasovSolver/test_strang_splitting.jl`.
 - **`strang_step!` takes a collision hook**, `Collide(op, v, Δt)`, which
@@ -234,6 +244,18 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Changed
 
+- **The default scheme on a uniform grid is `PFC`**, where it was `PFCNonUniform` on equal
+  widths: a step of the defaults is 1.19 to 2.03 times faster here, and runs moved at
+  round-off, ≤ 3.2e-15 of the peak over 400 steps. Driver notes, "The default schemes".
+- **A uniform grid's widths are its spacing, in the sums and the collision operators', and a
+  vector's spacing is its mean**: Float64 runs near the origin moved ≤ 1.9e-15 of the peak, one
+  at 1e6 comes to 1.2e-14 of the run at 0, from 1.1e-12. Driver notes and migration, "Grids".
+- **`workspace(OnGrid(...))` defaults to the grid's type**, including when the scheme is
+  a narrower `PFCNonUniform`: a Float32 scheme on a Float64 grid now gets a Float64
+  buffer, where it got a Float32 one. Migration guide, "Grids".
+- **A run on ranges, or on a Rational `v`, moves at round-off**: their grids are in Float64,
+  and a range's spacing is its `step`; 8.3e-16 and 5.5e-16 of the peak with the defaults, a
+  range as its collected nodes where its step is their mean spacing. Driver notes, "Grids".
 - **The API reference is a page per module, and a docs page over 100 KiB fails
   the build**: the one-page API had reached Documenter's warning limit. Old
   `api/#Name` anchors now land on the overview. `docs/make.jl`.
@@ -366,9 +388,26 @@ guide `docs/src/migration-0.2.md`, or a test.
 - **`PFCNonUniform`'s limiter keeps a slope's sign in a cell past `fmin` or `fmax`**, where
   it turned the slope towards the neighbour the cell should fall to; unchecked, a peak over
   `fmax` now steps as with `fmax` at the peak. `test/test_contracts.jl`.
-- **`OnGrid` takes a grid uniform to rounding, as `make_poisson` does**, with `scale`
-  for widths taken from coordinates; positional `PFC` constructors round bounds outward.
-  `test/test_driver.jl`; migration guide, "Advection" and "Note on the fourth argument".
+- **A range's lazy collision grid checks every converted node in `T`**: the second node is
+  checked too, so a range that collapses there falls back to `grid(r)`.
+  `test/test_grids.jl`.
+- **A uniform grid's mean spacing no longer overflows where the nodes' span does**: `grid`
+  accepts `Float16.(-40000:10000:40000)` and similarly wide Float32 and Float64 nodes, and an
+  explicit `h` far from a non-finite mean is refused. `test/test_grids.jl`.
+- **`cell_widths` of an integer node vector is differenced in a wide integer type**:
+  `cell_widths(Int8[-100, 0, 100])` and `cell_widths(2^53 .+ [0, 1, 2])` are
+  `[100.0, 100.0, 100.0]` and `[1.0, 1.0, 1.0]`. `test/test_grids.jl`.
+- **`Collide(op, r, Δt)` on a range takes its grid's widths through `GridNodes`**: a range is
+  wrapped lazily without collecting its nodes, building the hook and a step allocate nothing,
+  and a BGK step conserves mass as `Collide(op, grid(r), Δt)` does.
+  `test/VlasovSolver/test_strang_splitting.jl`.
+- **A scheme that takes a Courant number is refused where spacings differ by over 0.5% of a
+  cell**: a Float16 `v` whose cells differ by 12% ran `Upwind` at one Courant number, its 8
+  ulps 16% of a cell. `test/test_grids.jl`, `test/test_driver.jl`; driver notes, "Grids".
+- **`OnGrid` takes a grid uniform to rounding, as `make_poisson` does**: a
+  `UniformGrid` or `NonUniformGrid` of `Vasilek.Grids`, classified by `grid`; positional
+  `PFC` constructors round bounds outward. `test/test_driver.jl`; migration guide,
+  "Advection" and "Note on the fourth argument".
 - **`Godunov(PiecewiseLinear(), VanLeer())` stays finite where the ratio of two
   finite differences overflows**: `VanLeer` is 2 at `r = Inf`, as `AbstractLimiter`
   now asks of every limiter, and else the same to the bit. `test/test_contracts.jl`.

@@ -9,26 +9,155 @@ docstrings so that those can say what the functions do. The numbers below are
 as they were measured when each choice was made; the test suite asserts the
 ones that matter.
 
+## Grids
+
+A grid is a type, a [`UniformGrid`](@ref Vasilek.Grids.UniformGrid) or a
+[`NonUniformGrid`](@ref Vasilek.Grids.NonUniformGrid), and whether it is uniform
+is decided where it is built. The driver takes `x` and `v` as grids, ranges or
+vectors of nodes and makes grids of them first, with
+[`grid`](@ref Vasilek.Grids.grid): a range is uniform as it stands, its `step`
+the spacing to the bit, and a vector is classified once, by the rule below.
+Everything after dispatches on the answer: the field solve takes a
+`UniformGrid` `x`, [`OnGrid`](@ref Vasilek.Advection.OnGrid) puts a scheme that
+takes a Courant number on a `UniformGrid` alone, and a sub-step is bounded by
+the grid's spacing or by a `PFCNonUniform`'s own narrowest width.
+
+Until then each place that needed a spacing derived it again, from a vector of
+its own. The field solve held the node spacings of `x` to rounding. `OnGrid`
+held cell widths to 1e-12 of the first, and refused Float32 coordinates, Float64
+ones near 1e6 and a uniform `x` of 17000 cells, all of which the field solve
+took, so that only `PFCNonUniform` ran on them; then it took the widths to the
+field solve's rounding with a `scale`, the largest coordinate, which the driver
+passed beside them, since widths widened to the data's type no longer show
+their coordinates' rounding. One spacing was the first node difference in the
+field solve, the first cell width in `OnGrid`, and `L/N` in an `OnGrid` a caller
+built, which differ in the last bit, and such an `OnGrid` was refused on the
+very grid it was given with until it was compared to rounding.
+
+**Uniform is to rounding**: every spacing the first to 1e-10 of it, or to 8
+ulps of the largest node in the nodes' own type, whichever is more, and never
+past 0.5% of a cell. The points are rounded on the scale of the largest of
+them, so the spacings of a uniform grid scatter by an ulp or two of it whatever
+built it -- at most 2 for a collected range, `LinRange`, `(1:N)*Δx` or `cumsum`,
+measured to N = 10⁶ in Float64 and in Float32. Against the spacing that is
+N·eps: far below 1e-10 for a Float64 grid of ordinary size, but a few parts in
+10⁶ for a 64-point Float32 one, and past 1e-10 for Float64 ones of N ≈ 5×10⁵ or
+far from the origin. The ulps admit those; a grid stretched by a millionth of a
+cell is refused either way.
+
+**The cap.** Without it the 8 ulps were 16% of a cell on a Float16 grid over
+[−4, 4], and a Float16 `v` whose cells differ by 12% was uniform: `Upwind` ran
+on it at the Courant number of its first spacing, quietly wrong by up to the
+ratio between its cells. Past 0.5% of a cell a grid is not uniform, whatever its
+rounding, since a Courant number taken from one spacing is off by as much at
+another. Measured on Julia 1.13, max|Δ| the largest departure of a spacing from
+the first, over collected `range(h; step, length)` and `range(a, b; length)`,
+`LinRange`, `(1:N)*h` and `cumsum` on L = 4π:
+
+| nodes | N | max\|Δ\|/h | 8 ulps / h | `grid` |
+|---|---|---|---|---|
+| Float64, every builder | 32 to 10⁶ | ≤ 1.8e-10 | ≤ 1.1e-9 | uniform |
+| Float32, every builder | 2000 | ≤ 2.1e-4 | ≤ 1.2e-3 | uniform |
+| Float32, every builder | 20000 | ≤ 1.3e-3 | ≤ 1.2e-2 | uniform |
+| Float32, `range(a, b; length)` | 10⁵ | 3.8e-3 | 3.0e-2 | uniform |
+| Float32, the other four | 10⁵ | 5.8e-3 to 9.4e-3 | 6.1e-2 | non-uniform |
+| Float32, every builder | 10⁶ | ≥ 3.9e-2 | ≥ 0.31 | non-uniform |
+| `Float16.(-4:0.25:4)`, exact | 33 | 0 | 0.13 | uniform |
+| Float16 range over [−4, 4] | 41 | 9.8e-3 | 0.16 | non-uniform |
+| `Float16.(-4:0.2:4)` | 41 | 9.8e-3 | 0.16 | non-uniform |
+| `Float16.(-6:0.1:6)` | 121 | 3.9e-2 | 0.31 | non-uniform |
+| Float16, cells 12% apart | 41 | 0.11 | 0.15 | non-uniform |
+| `1e6 .+ (0:63)*0.1` | 64 | 1.2e-9 | 9.3e-9 | uniform |
+| stretched by 1e-6 of a cell | 32 | 3.9e-7 | 3.6e-14 | non-uniform |
+
+`test/test_grids.jl` pins the rows 1.9 times or more inside or outside the
+bound. The non-uniform Float32 and Float16 rows were uniform without the cap:
+`PFCNonUniform`, the default, runs on them as it did, a scheme that takes a
+Courant number is refused on them, and so is an `x` of them by the field solve.
+At 10⁵ cells the verdict depends on the length from the origin as well as on
+the builder: on L = 1, `collect(range(Float32(1e-5); step = Float32(1e-5),
+length = 10^5))` is uniform.
+
+**The same grid** ([`samecells`](@ref Vasilek.Grids.samecells)) is as many cells
+and the same spacing, or the same widths, to 4 ulps of the coarser type or to
+the rounding of the nodes either grid was built from, by the rule above. An
+`OnGrid` built on `L/N` is kept on cell centres `(j − 1/2)L/N`, whose first
+difference is an ulp off; one built on a Float32 spacing is kept on the Float64
+grid; one built on `0.1` is kept on nodes near 1e6, whose first difference is
+2.3e-10 of a cell off. A `PFCNonUniform` is held closer, to 4 ulps of the
+coarser type or 1e-12, whichever is more, alone, as it was: the widths it advects on have to be the widths
+the run sums with, and allowed the nodes' rounding, one on a Float32 grid's
+first difference in every cell ran with its mass drifting by 1e-8 rather than
+1e-16. `PFCNonUniform(grid(x); …)` is built on the widths the run sums with.
+
+**A uniform grid's widths are its spacing.** On a `UniformGrid` every cell is
+`h`: the driver sums on `fill(h, n)`, a `PFCNonUniform` built on the grid takes
+those widths, its limiter coefficient 2 to the bit, and `cell_widths` of a range
+is its step in every cell. They were the nodes' cell widths, which take up to 9
+distinct values in their last bits on the uniform grids the suite uses, and one
+on those whose nodes are exact, as `range(-8, 8; length = 65)`. Every number the
+driver returns moved at round-off for it. Against the nodes' widths, on the
+32 × 41 Landau grid of `test/test_driver.jl` at 1% and 5% over 100 and 400
+steps, with the defaults, `Upwind`, `BGK` or `Landau1P`, and on the README's
+grid: in Float64 near the origin up to 1.9e-15 of the peak in `f` and 1.8e-14
+of the largest `ε_e`, the larger at 1%, whose `ε_e` is small; at 1e6, 6.7e-12
+and 7.5e-11, the bias the mean spacing lost, below; and by the Float32 nodes'
+rounding, 1.2e-8 and 2.5e-7 on a Float32 `x` under Float64 data, 9.6e-7 and
+5.1e-6 all in Float32.
+
+**The collision operators sum on them too.** The driver hands an operator the
+grid's nodes as [`GridNodes`](@ref Vasilek.Collisions.GridNodes), which carry
+its widths, through `Collide(op, grid, Δt)`, and a range is wrapped lazily by
+`GridNodes` with its grid's widths, as `cell_widths(r)` gives, without
+collecting its nodes; on a vector of nodes an operator still takes the nodes'
+own cell widths. Summed on those while the run summed on
+the spacing, a two-stream run on a Float32 `v` to `t = 5` lost 1.2e-9 of its
+mass under `BGK` and 2.6e-10 under `Landau1P`; it keeps it to 3e-16 now.
+
+**A vector's spacing is its mean**, `(z[end] − z[1])/(n − 1)`, not its first
+difference, which carries the rounding of the largest node: `n` cells of the
+first difference were 2.3e-10 off the box of `1e6 .+ (0:63)*0.1`, `n` cells of
+the mean 7.4e-12. On the 32 cells of the Landau run in `test/test_driver.jl`
+moved to 1e6 they are 3.9e-11 and 4.4e-13 off, and the run there under `Upwind`
+is 1.2e-14 of the peak from the run at the origin, where it was 1.1e-12. The collected nodes of
+`-4.0:0.2:4.0` have the mean 0.2, the step written, where their first
+difference is 0.20000000000000018.
+
+**A range keeps its step.** The driver takes a range's nodes collected, and its
+spacing is its `step`. Its nodes are checked as a vector's are, against the cap
+too: a Float16 range over [−4, 4] is not uniform. On the grids of
+`test/test_driver.jl` the step is the collected nodes' mean spacing, and a run
+on ranges is the run on the collected nodes to the bit, with the defaults and
+under `Upwind`; before the grid types it was 8.3e-16 of the peak from it,
+through range arithmetic in its widths. A Rational `v` runs on its nodes in
+Float64, its spacing the exact mean rounded once: to the bit of `Float64.(v)`
+where the two means round alike, as on `-4//1:1//5:4//1`, and an ulp of the
+spacing apart where they do not, 1.1e-15 of the peak on `-3//2 .+ (0:20) .// 3`.
+
+**A `PFCNonUniform` beside a uniform grid belongs on the grid**,
+`PFCNonUniform(grid(x); …)`, on the widths the run sums with. One built on the
+nodes' `cell_widths` is held to those to 4 ulps of the coarser type or 1e-12,
+whichever is more. The nodes' widths are about an ulp of the largest node off
+the spacing: in Float64 1.1e-15 to 1.4e-14 of a cell on the suite's common
+grids, and on [0, 4π) 1.8e-13 at 4096 cells, and it is taken; 1.6e-12 at 16384 cells, 8.3e-7
+on a Float32 `x` and 9.2e-10 near 1e6, and it is refused, with how far and what
+to build instead. Taken to the nodes' rounding, the Float32 one ran with its
+mass drifting by 6.1e-10 over 20 steps, where one built on the grid keeps it
+to 1e-12, as `test/test_driver.jl` asserts.
+
 ## `make_poisson`
 
 Spectral Poisson solve on a uniform periodic x grid, returning `e` with
 `∂e/∂x = ρ`: the package's `PoissonFFT1D` with its centred derivative and a
 workspace of its own.
 
-The grid must be uniform, and is checked: the solve takes its spacing from the
-first two points, so a stretched x grid gave a wrong field with no error (16% in
-the field energy for spacings within ±8% of the mean). The advection would take
-one; the field solve would need a different method.
-
-Uniform is to rounding: each spacing must match the first to 1e-10 of it, or
-to 8 ulps of the largest coordinate where that is more. The points are rounded
-on the scale of the largest of them, so the spacings of a uniform grid scatter
-by an ulp or two of it whatever built it -- at most 2 for a collected range,
-`LinRange`, `(1:N)*Δx` or `cumsum`, measured to N = 10⁶ in Float64 and in
-Float32. Against the spacing that is N·eps: far below 1e-10 for a Float64 grid
-of ordinary size, but a few parts in 10⁶ for a 64-point Float32 one, and past
-1e-10 for Float64 ones of N ≈ 5×10⁵ or far from the origin. The ulps admit
-those; a grid stretched by a millionth of a cell is refused either way.
+The grid must be uniform, a [`UniformGrid`](@ref Vasilek.Grids.UniformGrid) as
+[`grid`](@ref Vasilek.Grids.grid) makes one: the solve takes the grid's
+spacing, and a stretched x grid gave a wrong field with no error while it took
+the first two points' (16% in the field energy for spacings within ±8% of the
+mean). The advection would take one; the field solve would need a different
+method. A non-uniform `x` is the field solve's refusal whatever `scheme_x`
+is; under one that takes a Courant number it was `OnGrid`'s, which came first.
 
 This used to be a second implementation, which took its wavenumbers from a
 float range whose length rounds: on the 8π box 61 of the even `Nx` in 8:512
@@ -53,45 +182,55 @@ statement about the schemes rather than about floating point.
 
 ## `OnGrid`
 
-    OnGrid(scheme, Δz; scale)
+    OnGrid(scheme, grid)
 
-The driver puts each scheme on its grid, `OnGrid(scheme_x, Δx; scale)` and
-`OnGrid(scheme_v, Δv; scale)`, and hands it a **displacement** -- a length -- whatever
-the scheme's own fourth argument means. [`OnGrid`](@ref Vasilek.Advection.OnGrid)
-is a scheme in `Vasilek.Advection`; it replaces `line_advector`, a closure the
-driver built for itself, which took the same arguments and gave the same bits.
+The driver puts each scheme on its grid -- a default `PFC` on the grid, a
+default `PFCNonUniform` on its own widths, `OnGrid(PFCNonUniform(Δv; …))`, a
+given one on the grid, `OnGrid(scheme_x, grid(x))` -- and hands it a
+**displacement**, a length, whatever the scheme's own fourth argument means.
+[`OnGrid`](@ref Vasilek.Advection.OnGrid) is a scheme in
+`Vasilek.Advection`; it replaces `line_advector`, a closure the driver built for
+itself, which took the same arguments and gave the same bits.
 
 `PFCNonUniform` takes a displacement already. Every other scheme takes a Courant
 number, which only exists on a uniform grid, so `OnGrid` divides by the spacing
 for those -- divides, rather than multiplying by its inverse, which rounds
-differently -- and **refuses** a non-uniform grid rather than picking one of its
-spacings and being quietly wrong by the ratio between them. That asymmetry is a
-documented wart of the advection API (see [normalization.md](normalization.md));
-`OnGrid` is where it is absorbed.
+differently -- and **refuses** a `NonUniformGrid` rather than picking one of its
+spacings and being quietly wrong by the ratio between them. Which a scheme takes
+is a trait, [`takes`](@ref Vasilek.Advection.takes), and the refusal a method of
+the type. That asymmetry is a documented wart of the advection API (see
+[normalization.md](normalization.md)); `OnGrid` is where it is absorbed.
 
-**Uniform is to rounding, as the field solve takes `x`**: each width matches the
-first to 1e-10 of it, or to 8 ulps of the largest coordinate in the
-coordinates' own type. The driver passes that coordinate as `OnGrid`'s `scale`,
-since the widths it holds are widened to the data's type and no longer show
-it. At 1e-12 of the spacing, `OnGrid` refused Float32 coordinates and a Float64
-grid at 1e6, both of which `make_poisson` takes, so only `PFCNonUniform` could
-run on them. With `scheme_x = Upwind()` on the Landau run of
+`OnGrid` takes a grid or a range, not a vector. A vector of nodes is
+classified by `grid` and passed as `OnGrid(scheme, grid(z))`. Until 0.2
+`OnGrid` took cell widths: widths that do not increase, a uniform grid's among
+them, are refused by `grid` as nodes, and widths that increase, as a graded
+grid's may, are nodes to `grid`, and no check tells them from nodes. Passing a
+vector straight to `OnGrid` is an `ArgumentError` that names `grid(z)` and
+`NonUniformGrid(; widths)`.
+On grids of nodes that
+`OnGrid` refused at 1e-12, with `scheme_x = Upwind()` on the Landau run of
 `test/test_driver.jl`, against the Float64 run on `x`, as fractions of the peak
-on Julia 1.13:
+on Julia 1.13, and in brackets while the spacing was the first difference and
+the widths the nodes' cell widths, with `scale` and with the first grid types:
 
 | `x` | `f` | `ε_e` |
 |---|---|---|
-| `Float32.(x)`, Float64 `f₀` | 9.9e-10 | 2.1e-7 |
-| all Float32 | 5.8e-7 | 5.3e-6 |
-| `1e6 .+ x` | 1.1e-12 | 7.6e-11 |
+| `Float32.(x)`, Float64 `f₀` | 8.4e-10 (9.9e-10) | 2.3e-7 (2.1e-7) |
+| all Float32 | 6.5e-7 (5.8e-7) | 5.4e-6 (5.3e-6) |
+| `1e6 .+ x` | 1.2e-14 (1.1e-12) | 1.3e-12 (7.6e-11) |
 
-The first is the Float32 spacing's own rounding of the Courant number, the
-spacing being the first width as before; a grid `OnGrid` took before gives the
-same bits.
+The first is the Float32 spacing's own rounding of the Courant number; the last
+fell by the rounding of the first difference, which the mean spacing does not
+carry.
 
 **A displacement wider than a cell is split** into the fewest equal sub-steps
 that fit ([`substeps`](@ref Vasilek.Advection.substeps)), the narrowest cell
-bounding them for `PFCNonUniform`. `advect!` refuses it whole, and a translation
+bounding them for `PFCNonUniform` -- its own `Δxmin`
+([`substep_bound`](@ref Vasilek.Advection.substep_bound)), not the grid's: a
+`PFCNonUniform(cell_widths(x))` on a collected uniform `x` has its narrowest
+width an ulp under `x[2] − x[1]`, and a sub-step of the grid's spacing crossed
+it. `advect!` refuses it whole, and a translation
 by `α` is `m` translations by `α/m`. Every call the suite makes through here is
 within the bound, and so one call exactly as before, except in the two-stream
 runs, where the field drives the velocity sweep: they keep growing after their
@@ -153,11 +292,12 @@ a Landau run where the Float64 one holds 4e-16.
 columns are the x lines; the kick runs over the transposed copy that the step's
 workspace keeps, so every line either sweep reads is contiguous. The driver used
 to step `g = f'`, an adjoint, through `make_time_step_2d!`, and the x sweep read
-strided views of `f`'s rows. On a line of 64 cells, measured on Julia 1.13, a
-strided line costs `Upwind` 57 ns against 15 contiguous, and `PFC` and the
-default `PFCNonUniform`, whose limiters take most of the step, 620 ns against
+strided views of `f`'s rows. On a line of 64 cells, measured on Julia 1.13 when
+that changed, a strided line cost `Upwind` 57 ns against 15 contiguous, and
+`PFC` and `PFCNonUniform`, whose limiters take most of the step, 620 ns against
 550 and 700 against 650. The arithmetic is the same, so the numbers are too, to
-the bit.
+the bit. (The two kernels' own costs are measured again under "The default
+schemes" below.)
 
 The field is solved from the transposed state, `f[v, x]` after the first half
 step, which is the layout the density was always summed over. The collisions
@@ -266,11 +406,46 @@ flux form has kept `Σ f ΔvΔx` and the sums find nothing to do. On the matched
 pair of the verification harness's `bgk_equilibrium` it was 1 − 1.9e-3 and
 doubled the equilibrium's drift; it is now 1 to 3.8e-15 there as well.
 
-`scheme_x` and `scheme_v` default to `PFCNonUniform` on the two grids, which is
-what the verification notebooks use and what every previous caller got. They are
-arguments so that the same driver can measure what the physics costs under a
-*different* scheme, which is what `verification/scheme-comparison.jl` does, and
-so that a refinement study can hold the scheme fixed while moving the grid.
+## The default schemes
+
+`scheme_x` and `scheme_v` default to `PFC` on a uniform grid and to
+`PFCNonUniform` on a non-uniform one. They are arguments so that the same driver
+can measure what the physics costs under a *different* scheme, which is what
+`verification/scheme-comparison.jl` does, and so that a refinement study can
+hold the scheme fixed while moving the grid.
+
+Before the grid types, both defaulted to `PFCNonUniform`, which the verification
+notebooks had used. On a uniform grid it is `PFC` -- its widths equal, its limiter
+coefficient 2 to the bit -- carrying the widths through every flux: the same
+step to one or two ulps, and slower. Measured on the cloud host of this change,
+Julia 1.13, the minimum over batches of the median time of one `advect!` of a
+contiguous line, and of a step of `vlasov_poisson` with the defaults on a
+Landau run over `[−6, 6]`:
+
+| | `PFC` | `PFCNonUniform` | |
+|---|---|---|---|
+| line of 64 cells | 241 ns | 737 ns | 3.1× |
+| line of 1000 | 2.2 μs | 10.3 μs | 4.6× |
+| line of 10⁴ | 22.7 μs | 102 μs | 4.5× |
+| step at 64 × 81 | 202 μs | 241 μs | 1.19× |
+| step at 128 × 161 | 805 μs | 1107 μs | 1.37× |
+| step at 512 × 161 | 4.26 ms | 8.65 ms | 2.03× |
+
+`benchmark/results.json`, taken on the development machine, has the kernels
+2.1 times apart at 100 to 10⁴ cells. Every run with a default on a uniform grid
+moved at round-off for it: in Float64 at most 8.3e-16 of the peak in `f` and
+1.1e-14 of the largest `ε_e` over 20 steps on the 32 × 41 Landau grid of
+`test/test_driver.jl`, with the defaults alone and beside given schemes. The
+difference grows with the run: over 400 steps of Landau runs at 5% and 50% on
+64 × 81 and 64 × 129 it reached 3.2e-15 of the peak with the defaults and
+1.6e-14 beside a given linear `SemiLagrangian`. A default given by hand as
+`f -> PFC(fmin = 0, fmax = maximum(f))`, with `fmax = Inf` under `collisions`,
+is the default to the bit on a Float64 grid. On a Float32 grid the default
+promotes the spacing to Float64, and the hand-built equivalent is
+`f -> OnGrid(PFC(fmin = 0, fmax = maximum(f)),
+Float64(spacing(grid(z))), length(z))` for each grid `z`: a bare `PFC` on the
+original Float32 grid keeps its spacing, and in the Float32 example of
+`test/test_driver.jl` it takes three substeps where the default takes four.
 
 **Either may also be a function of the initial `f` that returns a scheme**, as
 in `f -> PFC(fmin = 0.0, fmax = maximum(f))`, and is called with the `f` the run
@@ -407,8 +582,9 @@ Float64, none of 240 runs over five profiles, with and without `BGK`,
 stopped. A checked call now takes such a subnormal for round-off and clamps it;
 the lines stay in Float64 for their precision, and for the mass, of which a
 clamp cuts an ulp of the line's type where it acts. The all-Float32 Landau run of
-`test_driver.jl` matches the Float64 one to 7.7e-7 of the peak in `f` and
-6.9e-6 in `ε_e` on Julia 1.13, 1.2e-6 and 3.3e-6 on 1.10.
+`test_driver.jl` matches the Float64 one to 7.0e-7 of the peak in `f` and
+1.1e-5 in `ε_e` on Julia 1.13, 9.1e-7 and 4.2e-6 on 1.10; 7.7e-7 and
+6.9e-6, and 1.2e-6 and 3.3e-6, while the widths were the nodes' cell widths.
 
 The density is the exception the other way. Float32 data on Float64 grids
 sums `Σ f Δv` in Float64 and cancels it against Float64 ions, as
@@ -552,7 +728,7 @@ with a `DomainError`, and none does now. None of the first 200 stops to `t = 60`
 either.
 
 No driver run reached the excess a limiter builds, though. The runs that stopped
-on such data stopped on the default's own rounding: a `PFCNonUniform` bounded at
+on such data stopped on the default's own rounding, then a `PFCNonUniform`, bounded at
 the plateau left a cell an ulp above it, and its next call refused the line.
 Rows of 32 cells, half at 1/√(2π) and the rest up to 1e-12 or 1e-9 below it, the
 same at every |v| ≤ 3, with their own ions, to `t = 40` at steps of 0.1 and
@@ -562,4 +738,5 @@ other, the rest up to 1e-12 below, to `t = 30` at steps of 0.37: with no scheme
 given all 150 stopped, and with `Superbee` or `Upwind` given in v the default in
 x stopped 142 of them, the same for either. Now that a checked one clamps what
 it returns and takes the round-off it is handed, none of the 400 stops and none
-of the 150, with no scheme given or with any of these.
+of the 150, with no scheme given or with any of these, and none with `PFC` the
+default on these grids, taken again when it became one.

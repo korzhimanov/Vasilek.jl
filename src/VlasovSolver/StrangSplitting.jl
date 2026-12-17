@@ -1,7 +1,8 @@
 module StrangSplitting
 
 using ..Advection: AbstractAdvection1D, advect!
-using ..Collisions: AbstractCollisionOperator, collide!
+using ..Collisions: AbstractCollisionOperator, collide!, GridNodes
+using ..Grids: AbstractGrid1D, grid
 using LinearAlgebra: transpose!
 import ..workspace
 
@@ -67,12 +68,22 @@ direction, sampled at the nodes `v`, is collided under `op` for `Δt/2` on eithe
 side of its advection, `C(Δt/2) V(Δt) C(Δt/2)`, so the split step stays
 symmetric and second order. A value, built for each step; the operator's
 scratch is the workspace's, from `workspace(scheme_x, scheme_v, f, op)`.
+
+`v` may be a grid of [`Vasilek.Grids`](@ref Vasilek.Grids), or a range, whose
+grid is made by `grid(r)`: the operator is handed the nodes as
+[`GridNodes`](@ref Vasilek.Collisions.GridNodes), whose sums weigh each cell by
+the grid's width, a uniform grid's spacing, as the driver's sums do. A range is
+held lazily by `GridNodes`, without collecting its nodes, so building the hook
+allocates nothing. On a plain vector of nodes it takes the nodes' own cell
+widths.
 """
 struct Collide{O<:AbstractCollisionOperator, V<:AbstractVector, T}
     op::O
     v::V
     Δt::T
 end
+Collide(op::AbstractCollisionOperator, g::AbstractGrid1D, Δt) = Collide(op, GridNodes(g), Δt)
+Collide(op::AbstractCollisionOperator, r::AbstractRange, Δt) = Collide(op, GridNodes(r), Δt)
 
 """
     strang_step!(f, scheme_x, scheme_v, cx, cv, ws[, hook])

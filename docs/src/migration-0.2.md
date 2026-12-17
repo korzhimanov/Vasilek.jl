@@ -10,9 +10,10 @@ had to give way to the language. The others follow them so that 0.2 has one
 shape throughout, and since no release carries them, a shim would have
 preserved nothing.
 
-The public API is what `Vasilek` exports, plus the two named submodules
-`Vasilek.FDTD1D` and `Vasilek.PoissonFourier1D`, which are not re-exported:
-write `using Vasilek.FDTD1D` for their names, or qualify them.
+The public API is what `Vasilek` exports, plus the named submodules
+`Vasilek.Grids`, `Vasilek.FDTD1D` and `Vasilek.PoissonFourier1D`, whose names
+are not re-exported but for the grid types: write `using Vasilek.FDTD1D` for
+their names, or qualify them.
 
 ## Advection
 
@@ -146,22 +147,110 @@ For the uniform-grid schemes it is the Courant number `vΔt/Δx`. For
 `PFCNonUniform` it is the displacement `vΔt`, a length: a non-uniform grid has
 no single Courant number to quote.
 
-`OnGrid(scheme, Δz)` puts a scheme on the grid of cell widths `Δz` and takes
-the displacement for every scheme: it divides by the spacing for a uniform-grid
-one, refuses that on a non-uniform grid, and splits a step wider than a cell
-into equal sub-steps that fit. Uniform is to rounding, by the rule
-`make_poisson` applies to its nodes: by default the widths' own, and for widths
-taken from coordinates the coordinates', which `scale` gives:
-`OnGrid(scheme, cell_widths(x); scale = maximum(abs, x))`. Float32 coordinates
-and a grid far from the origin need it. It is a scheme like the others, with a
-workspace of its own. It replaces `VlasovPoisson1D1V.line_advector`, a closure added and
-removed during 0.2; `substeps` moved with it to `Vasilek.Advection`.
+`OnGrid(scheme, grid)` puts a scheme on a grid and takes the displacement for
+every scheme: it divides by the spacing for one that takes a Courant number,
+refuses that on a non-uniform grid, and splits a step wider than a cell into
+equal sub-steps that fit. The grid is a `UniformGrid` or a `NonUniformGrid`
+(see "Grids" below) or a range; a vector of nodes is classified by
+`Vasilek.Grids.grid` and passed as `OnGrid(scheme, grid(z))`. `(h, n)` is the
+uniform grid of `n` cells of `h`. It is a scheme like the others, with a
+workspace of its own. It replaces `VlasovPoisson1D1V.line_advector`, a closure
+added and removed during 0.2; `substeps` moved with it to `Vasilek.Advection`.
 
 ```julia
-og = OnGrid(Upwind(), fill(Δx, length(f₀)))     # PFCNonUniform carries its grid: OnGrid(p)
+og = OnGrid(Upwind(), Δx, length(f₀))           # PFCNonUniform carries its grid: OnGrid(p)
 ws = workspace(og, length(f₀))
 advect!(f, f₀, og, 0.3Δx, ws)                   # the displacement 0.3Δx, c = 0.3
 ```
+
+## Grids
+
+Grids are types, in `Vasilek.Grids`: a `UniformGrid`, whose cells share one
+spacing, and a `NonUniformGrid`, whose cells each have their own width. Whether
+a vector of nodes is uniform is decided where its grid is built, by
+`grid(z)`, to its rounding and never past 0.5% of a cell; a range is uniform as
+it stands, its `step` the spacing. `OnGrid`, `vlasov_poisson`, `setup` and
+`make_poisson` take any of them, and `PFCNonUniform` a grid's widths.
+
+The `OnGrid` added during 0.2 took cell widths, which it checked for
+uniformity itself, to rounding with a `scale` beside them. It takes a grid or
+a range now, and a vector of nodes goes through `grid(z)`:
+
+| during 0.2 | now |
+|---|---|
+| `OnGrid(s, fill(h, n))` | `OnGrid(s, h, n)` |
+| `OnGrid(s, cell_widths(x); scale = maximum(abs, x))` | `OnGrid(s, grid(x))` |
+| `OnGrid(p::PFCNonUniform, Δz)` | `OnGrid(p)`, or `OnGrid(p, NonUniformGrid(; widths = Δz))` |
+| `og.h`, `og.n` | `og.grid`: `spacing(og.grid)`, `length(og.grid)`; `Vasilek.Advection.substep_bound(og)` |
+| `VlasovPoisson1D1V.cell_widths` | `Vasilek.Grids.cell_widths`, still exported where it was |
+
+`OnGrid` no longer takes a vector at all: `OnGrid(s, z)` with a vector throws
+an `ArgumentError` that names `grid(z)` and `NonUniformGrid(; widths)`. Pass
+nodes through `grid(z)`, a uniform spacing as `(h, n)`, and any other width
+vector as `NonUniformGrid(; widths)`. `grid` refuses widths that do not increase
+as such, with a message that says so. Widths that increase, as a graded grid's
+may, are taken for nodes: rewrite every such call.
+`OnGrid(og, grid)` keeps `og` on a grid with its cells, to the rounding either
+carries, and `OnGrid(og, h, n)` is now one of those rather than an error.
+
+`cell_widths(g)` and `PFCNonUniform(g)` use the widths the run sums with:
+the grid's [`widths`](@ref Vasilek.Grids.widths), which for a `UniformGrid`
+is its spacing `h` in every cell, whether or not the grid holds nodes. For a
+vector of nodes, `cell_widths(z)` stays the nodes' own cell widths.
+`widths(g)` is the width each cell has by the spacing.
+`workspace(OnGrid(...))` defaults to the grid's type, so a Float32
+`PFCNonUniform` on a Float64 grid now gets a Float64 buffer instead of a
+Float32 one.
+
+Calls that ran and are refused now, or take other bits:
+
+  * a scheme that takes a Courant number on a grid whose spacings differ by
+    more than 0.5% of a cell, which its rounding admitted: a Float16 `v` (8
+    ulps of its largest node are 16% of a cell on [−4, 4]), a Float16 range
+    included, and a Float32 grid of 10⁵ cells from the origin may be, depending
+    on its length and on how its nodes were built, as the driver notes' "Grids"
+    tabulates; so is an `x` of them, by the field solve, whatever the schemes.
+    The default `PFCNonUniform` runs on such a `v` as before;
+  * every run on a uniform grid moves at round-off: in Float64 near the
+    origin 1.9e-15 of the peak at most on the Landau runs of the driver notes'
+    "Grids", over 100 to 400 steps; far from it by the bias the mean spacing
+    removes, 6.7e-12 at 1e6; and on a Float32 grid by its nodes' rounding,
+    1.2e-8 under Float64 data. Its widths are the grid's spacing in
+    every cell, in the driver's sums and the collision operators', where they
+    were the nodes' cell widths, and a vector's spacing is its mean, where it
+    was its first difference; `cell_widths` of a range is its grid's, its step
+    in every cell where it is uniform;
+  * a collision operator takes a grid's widths through `GridNodes`, which
+    `Collide(op, grid, Δt)` hands it; a range is wrapped lazily by `GridNodes`,
+    with its grid's widths as `cell_widths(r)` gives, without collecting its
+    nodes; on a vector of nodes `collide!` still takes their own cell widths,
+    so a step written out to match the driver passes
+    `Vasilek.Collisions.GridNodes(grid(v))`;
+  * a `PFCNonUniform` built on the nodes' `cell_widths` beside a uniform grid is
+    refused where they are further from the grid's spacing than 4 ulps of the
+    coarser type or 1e-12, whichever is more: on the suite's Float32 test `x`,
+    8.3e-7 of a cell; far from the origin, 9.2e-10 at 1e6; on enough cells that
+    an ulp of the largest node passes 1e-12 of one, 1.6e-12 at 16384 on
+    [0, 4π), where 4096 are 1.8e-13 off and taken. Build it on the grid,
+    `PFCNonUniform(grid(x); …)`, as the error says; on the suite's common
+    Float64 grids the nodes' widths are within 1.4e-14 of it, and are taken;
+  * `vlasov_poisson` on ranges takes their nodes collected and their `step` for
+    the spacing, where their widths were range arithmetic: a run on ranges is
+    the run on the collected nodes to the bit where the step is their mean
+    spacing, as on the suite's grids;
+  * a Rational `v` runs on its nodes in Float64, where its widths were Rational,
+    its spacing the exact mean rounded once;
+  * the default scheme on a uniform grid is `PFC`, where it was `PFCNonUniform`
+    on the grid's widths: `prob.ox.scheme` and `prob.ov.scheme` are `PFC`s, and
+    a run with them moves at round-off, in Float64 3.2e-15 of the peak at most
+    over 400 steps on the Landau runs of the driver notes' "The default
+    schemes". Given for both directions on Float64 grids,
+    `f -> PFCNonUniform(grid(x); fmin = 0, fmax = maximum(f))` and the same on
+    `grid(v)` run as the old defaults to the bit, with `fmax = Inf` in place of
+    `maximum(f)` under `collisions`, where the defaults have no upper bound;
+  * `vlasov_poisson` with a non-uniform `x` throws the field solve's
+    `ArgumentError` whatever `scheme_x`, where `OnGrid`'s came first under a
+    scheme that takes a Courant number, and before `f₀`'s own `DomainError`.
 
 ## Strang splitting
 
@@ -173,9 +262,10 @@ make_time_step_2d!((g, f), (_ -> v*Δt, ff -> e*Δt), (advect_x!, advect_v!))
 # 0.2
 using Vasilek.StrangSplitting: strang_step!, Collide
 using Vasilek.VlasovPoisson1D1V: cell_widths
+using Vasilek.Grids: grid
 x   = collect(Δx .* (1:32))
 fxv = [f₀[j]*(1 + 0.1cos(2π*i/32)) for i in eachindex(x), j in eachindex(v)]   # f[x, v]
-sx  = OnGrid(Upwind(), fill(Δx, length(x)))
+sx  = OnGrid(Upwind(), grid(x))                  # the nodes; or OnGrid(Upwind(), Δx, 32)
 sv  = OnGrid(PFCNonUniform(cell_widths(v); fmin = 0.0, fmax = Inf))
 ws  = workspace(sx, sv, fxv, BGK(τ))            # one per task; the operator's scratch too
 E   = 0.1 .* sin.(2π .* (1:32) ./ 32)
