@@ -56,9 +56,8 @@ using Vasilek.Grids: grid, spacing, widths
     # parts in 10⁶, which 1e-10 of the spacing alone refuses although the
     # harness's driver ran it; it runs, and matches the Float64 run to Float32
     # precision. Measured with the density, the field and the histories in
-    # Float32 and the lines worked in Float64: 7.7e-7 of the peak in `f` and
-    # 1.1e-5 in `ε_e` on Julia 1.13, 9.1e-7 and 4.2e-6 on 1.10. (7.0e-7 in `f`
-    # on 1.13 while the default was PFCNonUniform on the grid's widths; 7.7e-7
+    # Float32 and the lines worked in Float64: 7.0e-7 of the peak in `f` and
+    # 1.1e-5 in `ε_e` on Julia 1.13, 9.1e-7 and 4.2e-6 on 1.10. (7.7e-7
     # and 6.9e-6, and 1.2e-6 and 3.3e-6, while the widths were the nodes' cell
     # widths rather than the grid's mean spacing; 6.9e-7 and 8.3e-6 while the
     # default ions, and the charge with them, were Float64; 5.6e-7 and 1.8e-6

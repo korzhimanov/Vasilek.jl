@@ -440,7 +440,12 @@ difference grows with the run: over 400 steps of Landau runs at 5% and 50% on
 64 × 81 and 64 × 129 it reached 3.2e-15 of the peak with the defaults and
 1.6e-14 beside a given linear `SemiLagrangian`. A default given by hand as
 `f -> PFC(fmin = 0, fmax = maximum(f))`, with `fmax = Inf` under `collisions`,
-is the default to the bit.
+is the default to the bit on a Float64 grid. On a Float32 grid the default
+promotes the spacing to Float64, and the hand-built equivalent is
+`f -> OnGrid(PFC(fmin = 0, fmax = maximum(f)),
+Float64(spacing(grid(z))), length(z))` for each grid `z`: a bare `PFC` on the
+original Float32 grid keeps its spacing, and in the Float32 example of
+`test/test_driver.jl` it takes three substeps where the default takes four.
 
 **Either may also be a function of the initial `f` that returns a scheme**, as
 in `f -> PFC(fmin = 0.0, fmax = maximum(f))`, and is called with the `f` the run
@@ -577,9 +582,8 @@ Float64, none of 240 runs over five profiles, with and without `BGK`,
 stopped. A checked call now takes such a subnormal for round-off and clamps it;
 the lines stay in Float64 for their precision, and for the mass, of which a
 clamp cuts an ulp of the line's type where it acts. The all-Float32 Landau run of
-`test_driver.jl` matches the Float64 one to 7.7e-7 of the peak in `f` and
-1.1e-5 in `ε_e` on Julia 1.13, 9.1e-7 and 4.2e-6 on 1.10; 7.0e-7 in `f` on 1.13
-while the default was `PFCNonUniform` on the grid's widths, and 7.7e-7 and
+`test_driver.jl` matches the Float64 one to 7.0e-7 of the peak in `f` and
+1.1e-5 in `ε_e` on Julia 1.13, 9.1e-7 and 4.2e-6 on 1.10; 7.7e-7 and
 6.9e-6, and 1.2e-6 and 3.3e-6, while the widths were the nodes' cell widths.
 
 The density is the exception the other way. Float32 data on Float64 grids
