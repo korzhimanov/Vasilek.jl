@@ -475,6 +475,42 @@ end
         @test abs(sum(dest .* w) - m0)/abs(m0) < 1e-14
         # A plain vector of nodes still takes the nodes' own cell widths.
         @test Collide(op, collect(r), 0.1).v isa Vector{Float32}
+        # A non-uniform range carries its grid's cell widths lazily, as the
+        # grid's nodes do.
+        rn = range(Float16(-4), Float16(4); length = 41)
+        @test grid(rn) isa NonUniformGrid
+        hn, hgn = GridNodes(rn), GridNodes(grid(rn))
+        @test collect(hn) == collect(hgn)
+        @test [Vasilek.Collisions._width(hn, i) for i in eachindex(hn)] ==
+              [Vasilek.Collisions._width(hgn, i) for i in eachindex(hgn)]
+    end
+
+    @testset "a range collision hook allocates nothing" begin
+        # A range is wrapped lazily by GridNodes: both the grid path and a
+        # uniform or non-uniform range build the hook, and a whole step with
+        # it, without allocating.
+        nx = 8
+        sx, sv = Upwind(), Upwind()
+        op = BGK(0.5)
+        function hook_bytes(step, a)
+            step(a)
+            b = typemax(Int)
+            for _ in 1:5
+                b = min(b, @allocated step(a))
+            end
+            return b
+        end
+        for r in (range(-6f0, 6f0; length = 81), range(-6f0, 6f0; length = 801),
+                  range(Float16(-4), Float16(4); length = 41))
+            g = grid(r)
+            f = zeros(Float64, nx, length(r))
+            cx = zeros(Float64, length(r))
+            cv = zeros(Float64, nx)
+            ws = workspace(sx, sv, f, op)
+            step(a) = strang_step!(f, sx, sv, cx, _ -> cv, ws, Collide(op, a, 0.1))
+            @test hook_bytes(step, g) == 0
+            @test hook_bytes(step, r) == 0
+        end
     end
 
     @testset "strang_step! checks its shapes" begin

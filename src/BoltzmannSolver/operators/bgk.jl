@@ -83,7 +83,7 @@ _coarsest(v) = maximum(v[i+1] - v[i] for i in 1:length(v)-1)
     return i == 1 ? v[2] - v[1] : i == n ? v[n] - v[n-1] : (v[i+1] - v[i-1])/2
 end
 @inline _width(v::GridNodes{T, T}, i) where {T} = v.widths
-Base.@propagate_inbounds _width(v::GridNodes{T, Vector{T}}, i) where {T} = v.widths[i]
+Base.@propagate_inbounds _width(v::GridNodes{T, W}, i) where {T, W<:AbstractVector{T}} = v.widths[i]
 
 function _trapezoid(v, y)
     s = zero(promote_type(eltype(v), eltype(y)))

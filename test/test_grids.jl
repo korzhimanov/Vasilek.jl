@@ -115,8 +115,9 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
             sprint(showerror, err)
         end
         @test occursin("widths", message)
-        # Integers are differenced in Float64: Int8 wrapped the span of
-        # [-100, 0, 100] to -56, and the mean spacing with it.
+        # Integers are differenced in a wide integer type before conversion to
+        # Float64: Int8 wrapped the span of [-100, 0, 100] to -56, and the mean
+        # spacing with it.
         @test spacing(grid(Int8[-100, 0, 100])) === 100.0
         @test spacing(UniformGrid(Int16[-20000, 0, 20000])) === 20000.0
         message = try
@@ -131,6 +132,10 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test cell_widths(Int8[-100, 0, 100]) == [100.0, 100.0, 100.0]
         @test cell_widths(Int8[-100, 0, 100]) == cell_widths(Float64[-100, 0, 100])
         @test eltype(cell_widths(Int8[-100, 0, 100])) === Float64
+        # Adjacent Int64 nodes above 2^53 collapse if converted to Float64
+        # before subtracting; they are differenced in a wide integer type.
+        @test cell_widths(2^53 .+ [0, 1, 2]) == [1.0, 1.0, 1.0]
+        @test cell_widths(typemax(Int64) .- [2, 1, 0]) == [1.0, 1.0, 1.0]
     end
 
     @testset "a vector's spacing is its mean, and its cells span its box" begin
@@ -144,7 +149,7 @@ Vasilek.Advection.takes(::DisplacedShift) = Displacement()
         @test sum(widths(grid(z))) ≈ 64*spacing(grid(z)) rtol = 1e-14
         # A span that overflows the nodes' type still has a finite mean when
         # the endpoints are divided first: `Float16.(-40000:10000:40000)` has
-        # spacing 10000 in every cell but a span of 120000 that overflows.
+        # spacing 10000 in every cell but a span of 80000 that overflows.
         z16 = Float16.(-40000:10000:40000)
         @test all(==(Float16(10000)), diff(z16))
         for (z, h, T) in ((z16, Float16(10000), Float16),
