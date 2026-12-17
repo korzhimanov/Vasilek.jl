@@ -324,7 +324,7 @@ function _range_grid_spacing(r::AbstractRange)
     x1, xn = T(r[1]), T(r[end])
     (isfinite(x1) && isfinite(xn) && xn > x1) || return nothing
     prev = x1
-    for j in 3:n
+    for j in 2:n
         cur = T(r[j])
         (isfinite(cur) && cur > prev) || return nothing
         prev = cur
