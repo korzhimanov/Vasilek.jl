@@ -376,6 +376,9 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Fixed
 
+- **A range's lazy collision grid checks every converted node in `T`**: the second node is
+  checked too, so a range that collapses there falls back to `grid(r)`.
+  `test/test_grids.jl`.
 - **A uniform grid's mean spacing no longer overflows where the nodes' span does**: `grid`
   accepts `Float16.(-40000:10000:40000)` and similarly wide Float32 and Float64 nodes, and an
   explicit `h` far from a non-finite mean is refused. `test/test_grids.jl`.
