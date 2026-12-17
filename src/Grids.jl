@@ -134,7 +134,7 @@ end
 # In the nodes' own arithmetic, exact for Rational nodes, or for integers in
 # Float64. When the span overflows the nodes' type, divide the endpoints before
 # subtracting: `Float16.(-40000:10000:40000)` has spacing 10000 in every cell
-# but a span of 120000 that overflows Float16.
+# but a span of 80000 that overflows Float16.
 function _mean_spacing(z)
     d = _diff(z[end], z[1])
     n = length(z) - 1
@@ -241,10 +241,14 @@ function _uniform_spacing(z::AbstractVector)
     return (h, 0)
 end
 
-# A difference of nodes, integers in Float64: `Int8[-100, 0, 100]` spans 200,
-# which Int8 wraps to -56.
+# A difference of nodes. Integer nodes are differenced in a wide integer type
+# before conversion: `Int8[-100, 0, 100]` spans 200, which Int8 wraps to -56,
+# and adjacent Int64 nodes above 2^53 collapse when both convert to Float64
+# before subtracting.
+_wide_int(a::Integer) = Int128(a)
+_wide_int(a::Union{Int128, UInt128, BigInt}) = BigInt(a)
 _diff(a, b) = a - b
-_diff(a::Integer, b::Integer) = float(a) - float(b)
+_diff(a::Integer, b::Integer) = float(_wide_int(a) - _wide_int(b))
 
 """
     grid(z)
@@ -280,6 +284,83 @@ function grid(z::AbstractVector)
     _check_nodes(z)
     h, j = _uniform_spacing(z)
     return j == 0 ? _uniform(_mean_spacing(z), z) : NonUniformGrid(z)
+end
+
+# Lazy nodes and cell widths of a range, so a collision hook built from a range
+# allocates nothing: a uniform range's widths are its spacing, a non-uniform
+# one's are `cell_widths` of its nodes.
+struct RangeNodes{T, R<:AbstractRange} <: AbstractVector{T}
+    r::R
+end
+RangeNodes{T}(r::R) where {T, R<:AbstractRange} = RangeNodes{T, R}(r)
+Base.size(x::RangeNodes) = (length(x.r),)
+Base.IndexStyle(::Type{<:RangeNodes}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(x::RangeNodes{T}, i::Int) where {T} = T(x.r[i])
+Base.dataids(::RangeNodes) = ()
+
+struct RangeCellWidths{T, R<:AbstractRange} <: AbstractVector{T}
+    r::R
+    h::T       # positive: the uniform spacing; zero: `cell_widths` of the nodes
+end
+RangeCellWidths{T}(r::R, h) where {T, R<:AbstractRange} = RangeCellWidths{T, R}(r, T(h))
+Base.size(w::RangeCellWidths) = (length(w.r),)
+Base.IndexStyle(::Type{<:RangeCellWidths}) = IndexLinear()
+Base.@propagate_inbounds function Base.getindex(w::RangeCellWidths{T}, i::Int) where {T}
+    w.h > zero(T) && return w.h
+    r, n = w.r, length(w.r)
+    return i == 1 ? _diff(T(r[2]), T(r[1])) :
+           i == n ? _diff(T(r[n]), T(r[n-1])) :
+                    _diff(T(r[i+1]), T(r[i-1]))/2
+end
+Base.dataids(::RangeCellWidths) = ()
+
+# The spacing `grid(r)` gives the range `r`, or `zero(T)` when its grid is
+# non-uniform, without collecting its nodes. A range `grid(r)` refuses falls
+# through to it for the error.
+function _range_grid_spacing(r::AbstractRange)
+    _check_nodes(r)
+    T = float(eltype(r))
+    n = length(r)
+    x1, xn = T(r[1]), T(r[end])
+    (isfinite(x1) && isfinite(xn) && xn > x1) || _range_grid_throw(r)
+    prev = x1
+    for j in 2:n
+        cur = T(r[j])
+        (isfinite(cur) && cur > prev) || _range_grid_throw(r)
+        prev = cur
+    end
+    scale = max(abs(x1), abs(xn))
+    hfirst = _diff(T(r[2]), x1)
+    uniform = isfinite(hfirst)
+    if uniform
+        for j in 2:n-1
+            if !_within_rounding(_diff(T(r[j+1]), T(r[j])), hfirst, scale)
+                uniform = false
+                break
+            end
+        end
+    end
+    if uniform
+        h = T(step(r))
+        (isfinite(h) && h > 0) || _range_grid_throw(r)
+        span = _diff(xn, x1)
+        m = isfinite(span) ? span/(n-1) : xn/(n-1) - x1/(n-1)
+        _same_width(h, m, _rtol(T), scale) || _range_grid_throw(r)
+        return h
+    end
+    # Non-uniform: every width `cell_widths` would compute has to be finite and
+    # positive, as `NonUniformGrid` checks.
+    for i in 1:n
+        wi = i == 1 ? _diff(T(r[2]), x1) :
+             i == n ? _diff(xn, T(r[n-1])) :
+                      _diff(T(r[i+1]), T(r[i-1]))/2
+        (isfinite(wi) && wi > 0) || _range_grid_throw(r)
+    end
+    return zero(T)
+end
+@noinline function _range_grid_throw(r)
+    grid(r)
+    error("grid(r) accepted the range the lazy path refused")
 end
 
 function _check_nodes(z)
@@ -365,10 +446,10 @@ narrowest(g::NonUniformGrid) = g.hmin
 The width each node of the vector `z` stands for: the spacing at the two ends,
 and half the distance between its neighbours inside, the weights that a
 `PFCNonUniform` built on them conserves `Σ f Δv` with. A floating-point vector
-gets widths of its own element type, and integer nodes are differenced in
-Float64. Of a grid, its [`widths`](@ref), which the
-driver sums with: on a uniform grid its spacing in every cell, which the nodes'
-differences round about in the last bits. Of a range, those of
+gets widths of its own element type, and integer nodes are differenced in a
+wide integer type before conversion to Float64. Of a grid, its [`widths`](@ref),
+which the driver sums with: on a uniform grid its spacing in every cell, which
+the node differences round about in the last bits. Of a range, those of
 [`grid`](@ref)`(r)`: its step in every cell if it is uniform.
 """
 cell_widths(z::AbstractVector) = vcat([_diff(z[2], z[1])],

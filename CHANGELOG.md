@@ -379,10 +379,12 @@ guide `docs/src/migration-0.2.md`, or a test.
 - **A uniform grid's mean spacing no longer overflows where the nodes' span does**: `grid`
   accepts `Float16.(-40000:10000:40000)` and similarly wide Float32 and Float64 nodes, and an
   explicit `h` far from a non-finite mean is refused. `test/test_grids.jl`.
-- **`cell_widths` of an integer node vector is differenced in Float64**:
-  `cell_widths(Int8[-100, 0, 100])` is `[100.0, 100.0, 100.0]`. `test/test_grids.jl`.
-- **`Collide(op, r, Δt)` on a range takes its grid's widths through `GridNodes`**: a BGK step
-  conserves mass as `Collide(op, grid(r), Δt)` does.
+- **`cell_widths` of an integer node vector is differenced in a wide integer type**:
+  `cell_widths(Int8[-100, 0, 100])` and `cell_widths(2^53 .+ [0, 1, 2])` are
+  `[100.0, 100.0, 100.0]` and `[1.0, 1.0, 1.0]`. `test/test_grids.jl`.
+- **`Collide(op, r, Δt)` on a range takes its grid's widths through `GridNodes`**: a range is
+  wrapped lazily without collecting its nodes, building the hook and a step allocate nothing,
+  and a BGK step conserves mass as `Collide(op, grid(r), Δt)` does.
   `test/VlasovSolver/test_strang_splitting.jl`.
 - **A scheme that takes a Courant number is refused where spacings differ by over 0.5% of a
   cell**: a Float16 `v` whose cells differ by 12% ran `Upwind` at one Courant number, its 8

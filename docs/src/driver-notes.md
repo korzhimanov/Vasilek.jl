@@ -107,8 +107,9 @@ rounding, 1.2e-8 and 2.5e-7 on a Float32 `x` under Float64 data, 9.6e-7 and
 
 **The collision operators sum on them too.** The driver hands an operator the
 grid's nodes as [`GridNodes`](@ref Vasilek.Collisions.GridNodes), which carry
-its widths, through `Collide(op, grid, Δt)`, and a range through `grid(r)`, as
-`cell_widths(r)` does; on a vector of nodes an operator still takes the nodes'
+its widths, through `Collide(op, grid, Δt)`, and a range is wrapped lazily by
+`GridNodes` with its grid's widths, as `cell_widths(r)` gives, without
+collecting its nodes; on a vector of nodes an operator still takes the nodes'
 own cell widths. Summed on those while the run summed on
 the spacing, a two-stream run on a Float32 `v` to `t = 5` lost 1.2e-9 of its
 mass under `BGK` and 2.6e-10 under `Landau1P`; it keeps it to 3e-16 now.
