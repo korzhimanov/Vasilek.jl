@@ -2,7 +2,8 @@ using Vasilek
 using Vasilek: StrangSplitting
 using Vasilek.StrangSplitting: strang_step!, Collide
 using Vasilek.Advection: nsubsteps, substep_bound
-using Vasilek.Grids: grid, spacing
+using Vasilek.Grids: grid, spacing, cell_widths
+using Vasilek.Collisions: GridNodes
 using FFTW
 using LinearAlgebra: mul!
 
@@ -457,6 +458,23 @@ end
         g = copy(f₀)
         strang_step!(f, sx, sv, cx, cv, workspace(sx, sv, f, BGK(0.5f0)), Collide(op, v, Δt))
         @test f == strang_step!(g, sx, sv, cx, cv, workspace(sx, sv, g, op), Collide(op, v, Δt))
+
+        # A range is handed the grid's widths through GridNodes, as cell_widths(r)
+        # is. A BGK step on a Float32 range keeps its mass to 1e-14; on the
+        # nodes' own differences it lost 2.6e-10 on this mixture.
+        r = range(-6f0, 6f0; length = 81)
+        mix = [(exp(-(Float64(u) - 2)^2/2) + exp(-(Float64(u) + 2)^2/2))/(2sqrt(2π))
+               for u in r]
+        href = Collide(op, grid(r), 0.1)
+        hrange = Collide(op, r, 0.1)
+        @test hrange.v isa GridNodes && hrange.v == href.v
+        w = cell_widths(r)
+        m0 = sum(mix .* w)
+        dest = similar(mix)
+        collide!(dest, mix, op, hrange.v, 0.1, workspace(op, length(r), Float64))
+        @test abs(sum(dest .* w) - m0)/abs(m0) < 1e-14
+        # A plain vector of nodes still takes the nodes' own cell widths.
+        @test Collide(op, collect(r), 0.1).v isa Vector{Float32}
     end
 
     @testset "strang_step! checks its shapes" begin
