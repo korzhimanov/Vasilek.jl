@@ -59,7 +59,7 @@ for l in (10.0, 30.0, 90.0), fixed in (false, true)
     kw = fixed ? (; mi = 1e9, ion_grid = (pmin = -1e-5, pmax = 1e-5, core = 1e-5, Δpmax = 1e-6)) : (;)
     q = fresnel_check(l; kw...)
     push!(rows, (; l, fixed, q.R, q.T, slab = q.slab, profile = q.profile, thin = q.thin))
-    @printf "l = %2.0f nm, ions %-5s: R = %.5f T = %.4e | layer R = %.5f T = %.4e | profile R = %.5f T = %.4e | thin foil R = %.4f\n" l (fixed ? "fixed" : "free") q.R q.T q.slab[1] q.slab[2] q.profile[1] q.profile[2] q.thin
+    @printf "l = %2.0f nm, ions %-5s: R = %.5f T = %.4e | layer R = %.5f T = %.4e | profile R = %.5f T = %.4e | thin foil R = %.4f | Gauss residual %.2e of max Eₓ\n" l (fixed ? "fixed" : "free") q.R q.T q.slab[1] q.slab[2] q.profile[1] q.profile[2] q.thin q.gauss_rel
 end
 
 fig = plot(xlabel = "foil thickness, nm", ylabel = "T", yscale = :log10, legend = :bottomleft)
@@ -82,7 +82,7 @@ savefig(fig, joinpath(here, "laser-foil-fresnel.png"));
 # the reference run, it does to 0.3% and 0.13%.
 
 n = foil_transmission(; dx_nm = 4.0)
-@printf "Δx = 4 nm: T = %.4f R = %.4f A = %.4f, balance %.5f, residual %.2e\n" n.T n.R n.A n.balance n.residual
+@printf "Δx = 4 nm: T = %.4f R = %.4f A = %.4f, balance %.5f, residual %.2e, Gauss residual %.2e of max Eₓ\n" n.T n.R n.A n.balance n.residual n.gauss_rel
 
 # The convergence of the transmittance in Δx, Δp, Δt and the scheme takes
 # hours, and is the step-10 runner's: `docs/src/verification.md` gives the

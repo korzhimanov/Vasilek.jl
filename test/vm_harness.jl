@@ -386,8 +386,11 @@ function fresnel_check(l_nm; a0 = 1e-3, dx_nm = 2.0, t2 = 110.4, plasma_um = (-0
     v_front = sum((ts .- sum(ts)/length(ts)) .* (xs .- sum(xs)/length(xs)))/
               sum((ts .- sum(ts)/length(ts)).^2)/C_UM_PER_FS
     ne_f = profiles[tf]
+    gauss = gauss_residual(vm)
+    emax = maximum(abs, vm.ex)
     return (; R, T, A = 1 - R - T, slab, thin = thin_foil_R(meta.n0, l), profile = (Rp/W, Tp/W),
-            v_front, W_inc, meta, areal = sum(ne_f)*meta.Δx/(meta.n0*l))
+            v_front, W_inc, meta, areal = sum(ne_f)*meta.Δx/(meta.n0*l),
+            gauss, gauss_rel = emax > 0 ? gauss/emax : zero(gauss))
 end
 
 """
@@ -397,8 +400,9 @@ The nonlinear run of step 10 to `t2`: `T`, `R` and `A = 1 − T − R` measured 
 [`fresnel_check`](@ref) measures them, and the energy budget of
 [`energy_account`](@ref) over `W_inc`: `balance`, the field, kinetic, lost and
 outgoing energy together, and `residual`, their sum less what came in through
-the left probe. `W_inc` is taken from a vacuum run on the same grid unless
-given. Keywords go to [`laser_foil`](@ref).
+the left probe. `gauss` is [`gauss_residual`](@ref) at the end and `gauss_rel`
+its ratio to `max|Eₓ|`. `W_inc` is taken from a vacuum run on the same grid
+unless given. Keywords go to [`laser_foil`](@ref).
 """
 function foil_transmission(; a0 = 20.0, ξ = 0.972, dx_nm = 2.0, t2 = 110.4, W_inc = nothing,
                            kw...)
@@ -419,5 +423,8 @@ function foil_transmission(; a0 = 20.0, ξ = 0.972, dx_nm = 2.0, t2 = 110.4, W_i
     acc = energy_account(vm)
     balance = (acc.field + acc.longitudinal + acc.kinetic + acc.lost + acc.out_left +
                acc.out_right)/W_inc
-    return (; T, R, A = 1 - T - R, balance, residual = acc.residual/W_inc, acc, W_inc, vm, meta)
+    gauss = gauss_residual(vm)
+    emax = maximum(abs, vm.ex)
+    return (; T, R, A = 1 - T - R, balance, residual = acc.residual/W_inc, acc, W_inc, vm, meta,
+            gauss, gauss_rel = emax > 0 ? gauss/emax : zero(gauss))
 end

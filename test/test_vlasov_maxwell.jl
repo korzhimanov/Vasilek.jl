@@ -1,7 +1,7 @@
 @isdefined(VM_HARNESS) || include(joinpath(@__DIR__, "vm_harness.jl"))
 
 using Vasilek.VlasovMaxwell1D1P: distribution, density, kinetic_energy, longitudinal_energy,
-                                 energy_account, step!
+                                 energy_account, gauss_residual, step!
 const VMM = Vasilek.VlasovMaxwell1D1P
 
 # The relativistic Vlasov–Maxwell solver: what holds by construction is held to
@@ -32,6 +32,10 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         # the temperature of the cell averages, `⟨p²⟩ = θ(1 + O(θ))` plus the
         # cell's own Δp²/12
         @test sum(f .* pc.^2 .* Δ)/3 ≈ θ rtol = 0.03
+        # a grid too coarse to see the thermal width reports it rather than
+        # normalising a row of NaNs or a peak seen by one sample
+        @test_throws ArgumentError maxwellian([-2.0, -1.0, 0.0, 1.0, 2.0], 1e-6)
+        @test_throws ArgumentError maxwellian([-0.5, 0.5], 1e-6)
     end
 
     # `step!` allocating nothing is held in `test_allocations.jl`.
@@ -45,13 +49,92 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
             N = sum(density(vm, i))*vm.Δx + s.lost_x + s.lost_p + s.flushed
             @test abs(N - N0[i])/N0[i] < 1e-12
         end
-        # Gauss's law between every pair of faces, to round-off
-        ρ = charge_density(vm)
-        gauss = [vm.ex[c+1] - vm.ex[c] - vm.Δx*ρ[c] for c in 1:vm.Nc]
-        println("  Gauss's law: max residual ", maximum(abs, gauss), " against max|Eₓ| ",
+        # Gauss's law between every pair of faces, to round-off while no
+        # particle crosses the momentum grid's ends
+        gauss = gauss_residual(vm)
+        println("  Gauss's law: max residual ", gauss, " against max|Eₓ| ",
                 maximum(abs, vm.ex))
-        @test maximum(abs, gauss) < 1e-11*max(1, maximum(abs, vm.ex))
+        @test gauss < 1e-11*max(1, maximum(abs, vm.ex))
         @test minimum(distribution(vm, 1)) ≥ 0
+    end
+
+    @testset "compact supports conserve particles in both schemes" begin
+        for scheme in (PFCScheme(), SplineScheme())
+            for q in (0.0, 1.0)
+                dx, dt = 0.1, 0.08
+                pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+                f = zeros(4, 51); f[4, 26] = 1
+                s = Species(:e; charge = q, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
+                vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                                   source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                                   plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
+                                   chunks = 1)
+                sp = only(vm.species)
+                N0 = sum(density(vm, 1))*dx
+                step!(vm)
+                N = sum(density(vm, 1))*dx
+                @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-13
+                if q == 0
+                    @test sum(density(vm, 1)) ≈ 1.0 atol = 1e-12
+                    @test sp.lost_x == 0 && sp.lost_p == 0 && sp.flushed == 0
+                end
+            end
+        end
+    end
+
+    @testset "momentum-end losses limit Gauss's law" begin
+        # Charge removed through the momentum ends changes a column's charge
+        # without changing Eₓ: the residual is the charge removed, not round-off.
+        dx, dt = 0.1, 0.08
+        pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+        f = zeros(4, 51); f[4, 26] = 1
+        s = Species(:e; charge = 1.0, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
+        vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                           source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                           plasma_cells = 21:71, species = [s], cut = 0.0, chunks = 1)
+        step!(vm)
+        sp = only(vm.species)
+        @test sp.lost_p > 0
+        r = gauss_residual(vm)
+        @test 0 < r ≤ sp.lost_p + sp.flushed + 1e-14
+    end
+
+    @testset "the momentum backtrace is second order for nonuniform a" begin
+        # Two opposite species on a plateau, with a spatially varying a: the
+        # integral over 0 ≤ p ≤ 1 in the central cell stays 1. An Euler foot
+        # halves this error per halving of Δt; a second-order foot does not.
+        function plateau(n)
+            dx, dt = 0.1, 0.04/n
+            pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+            pe = collect(-4.0:0.005:4.0)
+            f = Float64.(abs.(pe[1:end-1] .+ 0.0025) .< 2.5) *
+                Float64.(abs.((1:61) .- 31) .< 16)'
+            s = Species(:e; charge = 1.0, mass = 1.0, edges = pe, f)
+            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                               source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                               plasma_cells = 21:81,
+                               species = [s, Species(:b; charge = -1.0, mass = 1.0,
+                                                     edges = pe, f)],
+                               cut = 0.0, chunks = 1)
+            vm.a .= [1 + tanh(i - 31.5) for i in 1:62]
+            for _ in 1:n
+                step!(vm)
+            end
+            # the feet in the central cell remain ordered
+            sp = vm.species[1]
+            c = 31
+            E = sp.κ*(vm.ex[c] + vm.ex[c+1])/2
+            feet = [VMM._foot(sp, e, E, sp.A2[c], sp.A2[c+1], dt, 1/dx)
+                    for e in 1:length(sp.pe)]
+            @test issorted(feet)
+            return sum(distribution(vm, 1)[801:1000, c])*0.005
+        end
+        e1, e2, e4 = plateau(1), plateau(2), plateau(4)
+        println("  nonuniform-a plateau: errors ", abs(e1 - 1), ", ", abs(e2 - 1),
+                ", ", abs(e4 - 1))
+        @test abs(e1 - 1) > 1e-4                     # 1.9e-3
+        @test abs(e2 - 1) < abs(e1 - 1)/3            # 3.4e-4, ratio 5.6
+        @test abs(e4 - 1) < abs(e2 - 1)/3            # 2.4e-5, ratio 14
     end
 
     # Bit for bit, the tallies of what left the grid included: the default
@@ -199,7 +282,7 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                     q = fresnel_check(l)
                     println("  Fresnel, $l nm: R = ", q.R, " against ", q.profile[1], ", T = ", q.T,
                             " against ", q.profile[2], ", R + T − 1 = ", q.R + q.T - 1,
-                            ", front at ", q.v_front, " c")
+                            ", front at ", q.v_front, " c, Gauss residual ", q.gauss_rel)
                     @test abs(q.R/q.profile[1] - 1) < 4e-3
                     @test abs(q.T/q.profile[2] - 1) < 2e-2
                     # a surface coming at the pulse returns more than it got:
@@ -209,16 +292,20 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                 end
             end
 
-            @testset "the nonlinear budget closes" begin
-                # a₀ = 20, ξ = 0.972 at 4 nm: balance 0.99693, residual −3.1e-3
-                # (2 nm: 0.99870, −1.3e-3).
+            @testset "nonlinear budget closes" begin
+                # a₀ = 20, ξ = 0.972 at 4 nm: balance 0.99960, residual −4.1e-4
+                # (2 nm: 1.00012, 1.2e-4). Ions leave the momentum grid's ends
+                # (their lost_p is 2.85 at 4 nm), so the Gauss residual is not
+                # round-off: 0.15 of max Eₓ at 4 nm, measured, not asserted
+                # away.
                 n = foil_transmission(; dx_nm = 4.0)
                 println("  a₀ = 20, ξ = 0.972, 4 nm: T = ", n.T, " R = ", n.R, ", balance ", n.balance,
-                        ", residual ", n.residual)
+                        ", residual ", n.residual, ", Gauss residual ", n.gauss_rel, " of max Eₓ")
                 @test abs(n.balance - 1) < 5e-3
                 @test abs(n.residual) < 5e-3
                 @test n.vm.species[1].lost_p == 0
-                @test 0.7 < n.T < 0.8                       # 0.7487
+                @test 0 < n.gauss_rel < 0.2                 # 0.150
+                @test 0.7 < n.T < 0.8                       # 0.7483
             end
         end
     end

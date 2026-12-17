@@ -33,12 +33,17 @@ time `1/ω₀`, length `c/ω₀`, fields `mₑcω₀/e`, densities `n_c`.
   Filbet, Sonnendrücker and Bertrand (2001), the displacement being under half a
   cell; in `p`, where one step moves `f` by tens of the finest cells, the same
   reconstruction integrated from the foot of each edge's characteristic, a
-  conservative semi-Lagrangian step with no Courant limit
-  ([`psweep!`](@ref)). Both are positive, and conserve the number of particles
-  to round-off apart from what crosses the ends of the grid, which is counted.
+  conservative semi-Lagrangian step with a second-order backward
+  characteristic and no Courant limit ([`psweep!`](@ref)). Both are positive,
+  and conserve the number of particles to round-off apart from what crosses
+  the ends of the grid, which is counted.
 * The longitudinal field is advanced by the charge each `x` sweep moves across
-  each face, so that Gauss's law holds at every step to round-off if it held at
-  the start, charge leaving the plasma's grid included: it stays where it left.
+  each face, so that Gauss's law holds to round-off through the `x` sweep if
+  it held at the start, charge leaving the plasma's grid included: it stays
+  where it left. The momentum sweep conserves each column's charge and so
+  keeps it too, except for charge it removes: values flushed below `cut` and
+  particles crossing the momentum grid's ends leave a charge residual without
+  changing `Eₓ`, measured by [`gauss_residual`](@ref).
 * A step is `X(Δt/2) P(Δt) X(Δt/2)` with `a` frozen at the half step,
   `a^{n+1/2} = a^{n-1/2} − Δt E_y^n`, which is second order in time. The
   transverse current is the mean of the currents before and after `P`.
@@ -80,7 +85,7 @@ using ..Advection: slope_limit, _nu_ϵ⁺, _nu_ϵ⁻
 
 export Species, momentum_edges, maxwellian, VlasovMaxwell, PFCScheme, SplineScheme,
        step!, density, density!, distribution, support, kinetic_energy, field_energy,
-       longitudinal_energy, node_x, cell_x, plasma_nodes, energy_account
+       longitudinal_energy, node_x, cell_x, plasma_nodes, energy_account, gauss_residual
 
 # ------------------------------------------------------------------ grids
 
@@ -120,10 +125,23 @@ end
 Cell averages over `edges` of the relativistic one-dimensional equilibrium
 `∝ exp(−(√(1 + p²) − 1)/θ)`, `θ = T/(mc²)`, scaled so that `Σ f Δp = n` on the
 grid exactly. It is a function of `γ` alone, so it is a steady state of the
-field-free system, and for `θ ≪ 1` the Gaussian of temperature `θ`.
+field-free system, and for `θ ≪ 1` the Gaussian of temperature `θ`. The grid
+must resolve the thermal width `√θ` near `p = 0` (no cell there wider than
+`4√θ`); a coarser grid throws an `ArgumentError` rather than return a
+distribution the quadrature cannot integrate.
 """
 function maxwellian(edges, θ; n = 1.0)
     θ > 0 || throw(ArgumentError("θ = $θ: the temperature must be positive"))
+    # The five-node rule below cannot see a thermal width much narrower than
+    # a cell: refuse a grid that does not resolve the peak near p = 0.
+    σ = sqrt(θ)
+    for j in 1:length(edges)-1
+        a, b = edges[j], edges[j+1]
+        (b < -2σ || a > 2σ) && continue
+        b - a ≤ 4σ || throw(ArgumentError(
+            "maxwellian: the momentum grid is under-resolved for θ = $θ: " *
+            "cell [$a, $b] near p = 0 is wider than 4σ, σ = √θ = $σ"))
+    end
     # Gauss–Legendre with five nodes on each cell, enough for a Gaussian
     # resolved by a few cells and exact to round-off for one resolved by more.
     xg = (-0.9061798459386640, -0.5384693101056831, 0.0, 0.5384693101056831,
@@ -143,7 +161,11 @@ function maxwellian(edges, θ; n = 1.0)
         f[j] = s/2           # the average over the cell
     end
     Δp = diff(edges)
-    f .*= n/sum(f .* Δp)
+    S = sum(f .* Δp)
+    isfinite(S) && S > 0 || throw(ArgumentError(
+        "maxwellian: the momentum grid is under-resolved for θ = $θ: " *
+        "the quadrature integral is $S"))
+    f .*= n/S
     return f
 end
 
@@ -726,13 +748,14 @@ Species `s` carried in momentum for `Δt` under `F = κEₓ − (γ(x⁺) − γ
 at every momentum edge of every cell, `Eₓ` the mean of the cell's two faces.
 
 Conservative semi-Lagrangian: the new average of a cell is the mass between
-the feet `p − FΔt` of its two edges, the mass below a foot being the
-cumulative mass up to its cell less the reconstruction's mass above it in the
-cell. No Courant limit, so the finest cells may move by many widths; what
-passes the ends of the grid is counted. Only the edges whose feet bracket the
-column's support are visited, found by bisection, the feet being monotone in
-the edge. Values below `cut` are flushed and counted. The current's sums `w`
-are taken before and after.
+the feet of its two edges, the mass below a foot being the cumulative mass up
+to its cell less the reconstruction's mass above it in the cell. The foot is
+the second-order backtrace `p - F Δt + F ∂ₚF Δt²/2`; the sweep refuses feet
+that are not ordered. No Courant limit, so the finest cells may move by many
+widths; what passes the ends of the grid is counted. Only the edges whose feet
+bracket the column's support are visited, found by bisection, the feet being
+monotone in the edge. Values below `cut` are flushed and counted. The current's
+sums `w` are taken before and after.
 """
 function psweep!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, Δt) where {T}
     s.wlo, s.whi = s.lo, s.hi
@@ -755,9 +778,20 @@ function psweep!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, Δt) where {T}
     return nothing
 end
 
-# The foot of momentum edge `e` of cell `c` (faces `c`, `c + 1`).
-@inline _foot(s, e, E, A2l, A2r, Δt, iΔx) =
-    @inbounds s.pe[e] - (E - (_γm1(s.pe2[e] + A2r) - _γm1(s.pe2[e] + A2l))*iΔx)*Δt
+# The foot of momentum edge `e` of cell `c` (faces `c`, `c + 1`), by the
+# second-order backward characteristic `p - F Δt + F ∂ₚF Δt²/2` of
+# `dp/dt = F`, with `F = E - ∂ₓγ` frozen at the step's start.
+@inline function _foot(s, e, E, A2l, A2r, Δt, iΔx)
+    @inbounds begin
+        p = s.pe[e]
+        p2 = s.pe2[e]
+        gl = _γm1(p2 + A2l)
+        gr = _γm1(p2 + A2r)
+        F = E - (gr - gl)*iΔx
+        Fp = -iΔx*p*(1/(1 + gr) - 1/(1 + gl))
+        return p - Δt*F + (Δt*Δt/2)*Fp*F
+    end
+end
 
 # The edges `ea:eb` whose feet bracket `pe[jlo]` and `pe[jhi+1]`: `ea` the last
 # with its foot at or below the first, or 1; `eb` the first at or above the
@@ -836,8 +870,14 @@ function _pcolumn!(scheme, buf, s::SpeciesState{T}, ex, c, Δt, iΔx, Δx) where
     ea, eb = _bracket(s, E, A2l, A2r, Δt, iΔx, jlo, jhi)
     pl, ph = pe[jlo], pe[jhi+1]
     kk = jlo
+    prev = -T(Inf)
     @inbounds for e in ea:eb
         foot = _foot(s, e, E, A2l, A2r, Δt, iΔx)
+        if foot < prev
+            throw(ArgumentError("momentum-sweep feet are not ordered at edge $e " *
+                                "($foot < $prev); reduce Δt"))
+        end
+        prev = foot
         if foot ≤ pl
             M[e] = zero(T)
         elseif foot ≥ ph
@@ -1074,6 +1114,17 @@ function _xsweep_spline!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, h) where {T}
                     Mf = _spline_at(foot, (kk - 1)*Δx, Δx, C[kk], C[kk+1], y2[kk], y2[kk+1])
                     M[e - c1 + 1] = C[e - g1 + 1] - Mf      # mass through face e, rightwards
                 end
+                # At the outer faces of the active interval the far side is
+                # not updated, so a spline's ringing there would create or
+                # destroy particles: hold the flux at zero on the artificial
+                # support boundaries. The domain's own ends keep their flux,
+                # which is counted as lost below.
+                if c1 > 1
+                    M[1] = zero(T)
+                end
+                if c2 < Nc
+                    M[c2 - c1 + 2] = zero(T)
+                end
                 for c in c1:c2
                     g[j, c + 2] = f[j, c + 2] + (M[c - c1 + 1] - M[c - c1 + 2])/Δx
                 end
@@ -1156,6 +1207,28 @@ function density!(n, vm::VlasovMaxwell, s::Integer)
     return n
 end
 density(vm::VlasovMaxwell{T}, s::Integer) where {T} = density!(zeros(T, vm.Nc), vm, s)
+
+"""
+    gauss_residual(vm)
+
+The largest departure from Gauss's law over the plasma's cells,
+`max_c |Eₓ[c+1] − Eₓ[c] − Δx ρ_c|`, in the units of `Eₓ`: `Δx ρ` is the charge
+density of all species. It is at round-off while each momentum sweep conserves
+each column's charge, and grows by the charge removed when values are flushed
+below `cut` or particles cross the momentum grid's ends.
+"""
+function gauss_residual(vm::VlasovMaxwell{T}) where {T}
+    r = zero(T)
+    for c in 1:vm.Nc
+        ρ = zero(T)
+        for s in vm.species
+            ρ += s.q*_column_density(s, c)
+        end
+        e = abs(vm.ex[c+1] - vm.ex[c] - vm.Δx*ρ)
+        e > r && (r = e)
+    end
+    return r
+end
 
 """
     kinetic_energy(vm[, s])
