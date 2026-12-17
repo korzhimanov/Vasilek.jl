@@ -713,11 +713,13 @@ extended block, and the allocations in `test/test_allocations.jl`.
 | the one-way source and the layers | ∫G² at 110.4 fs under 1e-8 of it; the right layer returns under 1e-10 | 8.5e-10; 2.3e-13 |
 | a linear foil reflects and transmits as its own profile does | R within 0.4% and T within 2% of Fresnel's layer stack of the electrons' profile, averaged over the pulse, for 10, 30, 90 nm | R +0.16%, +0.24%, +0.25%; T +0.36%, +0.49%, +1.0% |
 | and a surface coming at the pulse returns more than it got | 0 ≤ R + T − 1 ≤ 2v of the n_c front | 2.0e-3, 2.4e-3, 2.5e-3 against 4.2e-3, 4.3e-3, 4.4e-3 |
-| the nonlinear budget closes | at a₀ = 20, ξ = 0.972 and 4 nm the field, kinetic, lost and outgoing energy are what came in to 0.5% | balance 0.99960, residual −4.1e-4 |
+| the nonlinear budget closes | at a₀ = 20, ξ = 0.972 and 4 nm the field, kinetic, lost and outgoing energy are what came in to 0.5% | balance 1.00011, residual +9.6e-5 |
 | charge | particles conserved to 1e-12 of themselves, counting what left | 1.1e-14 |
-| Gauss's law | to round-off in the field-free foil, where no charge leaves the momentum grid; the foil runs report `gauss` and `gauss_rel` | 3e-12 of max Eₓ (field-free); 0.150 of max Eₓ at 4 nm, where ions cross the momentum ends |
-| the momentum backtrace is second order | error on a plateau with nonuniform `a` falls more than 3× per halving of `Δt` | 1.9e-3, 3.4e-4, 2.4e-5 at 1, 2, 4 steps |
-| a compact support conserves its particles | both schemes keep a single-cell free-streaming distribution and report no losses | 1.0 to round-off |
+| Gauss's law | to round-off in the field-free foil and in the wide-ion-grid foil runs; the foil runs report `gauss`, `gauss_rel` and `lost_p_frac` | 3e-12 of max Eₓ (field-free); 4.1e-10, 4.7e-10, 4.2e-10 of max Eₓ at 4, 2, 1 nm, no ion lost |
+| the momentum backtrace is second order | single-edge foot against an RK4 reference over a fixed interval falls 4.1× per halving of `Δt` | 2.96e-4, 7.22e-5, 1.79e-5 at 5, 10, 20 substeps |
+| the full step is not second order on the nonuniform plateau | joint refinement of `Δx`, `Δp` and `Δt` reduces the error about first order; the docstring says so | 4.56e-4, 2.58e-4, 1.56e-4, orders 0.82, 0.72 |
+| a folded backtrace is substepped | the folded force case is split into ordered substeps and equals two half steps | `_pstep_count = 2`; masses agree to round-off |
+| a compact support conserves its particles | both schemes keep an interior cell and admit no inflow from vacuum at either domain end; outgoing flux is lost with its energy | 1.0 to round-off; `lost_x_energy = lost_x·(γ − 1)` |
 | a cold Maxwellian on an under-resolved grid | refused with `ArgumentError` instead of returning NaNs | `[-2, -1, 0, 1, 2]`, `θ = 1e-6` |
 | a Coulomb explosion | energy within 1e-3 while the field falls to 0.41 of the start | −1.4e-4 |
 | the step | allocates nothing at the default chunks on one thread; Float32 data run in Float32; chunks leave the answer and the tallies of what left to the bit, PFC and spline | 0 bytes; 2e-6 mass drift in Float32 |
@@ -763,10 +765,10 @@ foil of 10 nm, all surface, heats to 7 keV by 60 fs at 2 nm.
 **The budget.** Between the two probes, two cells inside the absorbing layers,
 the transverse field, `Eₓ`, the particles' kinetic energy, what they carried out
 of the grid of `f` and what the field carried out of the box add up to what came
-in through the left probe to 0.04% at 4 nm (0.012% at 2 nm, 0.025% at 1 nm), and
+in through the left probe to 0.01% at 4 nm (0.05% at 2 nm, 0.07% at 1 nm), and
 what came in is the vacuum run's incident energy to 5e-6. Across the convergence
-runs of the step-10 series with PFC the balance spans 0.99960 to 1.00185; the
-cubic-spline variant closes it to 0.27%. The splitting of a relativistic Vlasov–Maxwell
+runs of the step-10 series with PFC the balance spans 0.99982 to 1.00276; the
+cubic-spline variant closes it to 0.06%. The splitting of a relativistic Vlasov–Maxwell
 system was found unstable by Huot et al. (J. Comput. Phys. 185, 512, 2003); the
 conservative form here, whose two sub-flows' compressions cancel on the grid,
 shows no sign of it in these runs.
@@ -778,26 +780,37 @@ stays at round-off while no charge leaves a column, as in the field-free foil
 or crossing the momentum grid's ends -- changes a column's charge without
 changing `Eₓ`: in the one-step charged PFC example (`lost_p = 3.349e-4`) the
 residual is `1.839e-4`, and the test "momentum-end losses limit Gauss's law"
-checks it is bounded by that removed charge. In the nonlinear foil runs ions
-cross the momentum grid's ends (`lost_p` = 2.85, 1.93 and 2.05 at 4, 2 and
-1 nm), so the residual is not round-off: `gauss_rel` = 0.150, 0.063 and 0.032 of
-max `Eₓ` at 4, 2 and 1 nm. `foil_transmission` and `fresnel_check` return `gauss`
-and `gauss_rel`, the study prints them, and the extended test monitors
-`gauss_rel < 0.2` at 4 nm. Global loss counters close the energy budget but do
-not restore local charge continuity.
+checks it is bounded by that removed charge. With the ion momentum grid
+`[-0.03, 0.08] mᵢc` the nonlinear foil run lost 62% of its ions (`lost_p` =
+2.85 at 4 nm) and had `gauss_rel` = 0.150. The verification runs use
+`[-0.15, 0.25] mᵢc`: no ion crosses the momentum ends (`lost_p_frac` = 0) and
+`gauss_rel` is 4.1e-10, 4.7e-10 and 4.2e-10 at 4, 2 and 1 nm (7.7e-10 for the
+spline scheme at 2 nm); the 4 nm transmittance moves by about 3e-4.
+`foil_transmission` returns `gauss`, `gauss_rel` and `lost_p_frac`; the study
+prints them, and the extended test bounds the ion loss fraction (< 1e-4) and
+`gauss_rel` (< 1e-8) from above, accepting zero. Global loss counters close the
+energy budget but do not restore local charge continuity.
 
 **The momentum backtrace and the spline.** The `p` sweep traces each edge's
-foot by the second-order characteristic `p - F Δt + F ∂ₚF Δt²/2` and refuses
-feet that are not ordered. On the plateau with nonuniform `a` ("the momentum
-backtrace is second order for nonuniform `a`"), the integral's errors at 1, 2
-and 4 full steps are 1.9e-3, 3.4e-4 and 2.4e-5, better than fourfold per
-halving where the spatial error is still small (an Euler foot halved them). The
-cubic-spline `x` sweep holds the flux zero at the artificial boundaries of its
-active support interval, where the far side is not updated; the compact-support
-test in both schemes keeps a single-cell free-streaming distribution at 1 to
-round-off with all loss counters zero. `maxwellian` refuses a grid that does
-not resolve the thermal width near `p = 0` (`ArgumentError`, e.g. `[-2, -1, 0,
-1, 2]` with `θ = 1e-6`) instead of returning NaNs.
+foot by the second-order explicit midpoint `p - Δt F(p - Δt F(p)/2)`. Tested
+separately against an RK4 reference trajectory ("the momentum backtrace is
+second order"), its error over a fixed interval falls 4.1× per halving of
+`Δt`: 2.96e-4, 7.22e-5 and 1.79e-5 at 5, 10 and 20 substeps. A step whose force
+gradient is not certified small enough for ordered feet is split into
+substeps; the folded case (`(κa)² = (0, 100)`, `Δt = 0.09`) is split in two,
+matches two half steps, and keeps its mass. The full step is **not** claimed
+second order for spatially varying `a`: on the plateau refined jointly in `Δx`,
+`Δp` and `Δt`, the errors at 1, 2 and 4 resolutions are 4.56e-4, 2.58e-4 and
+1.56e-4, orders 0.82 and 0.72, and fixed-grid refinement in `Δt` also falls
+about first order after the sign change, because the `x` flux is evaluated
+explicitly from the step's start. The cubic-spline `x` sweep holds the flux
+zero at the artificial boundaries of its active support interval and admits no
+inflow from vacuum at either physical end; outgoing flux is counted with its
+energy. Compact-support test in both schemes keeps an interior free-streaming
+distribution at 1 to round-off, and at both domain ends accepts only outgoing
+flux. `maxwellian` refuses a grid that does not resolve the thermal width near
+`p = 0` (`ArgumentError`, e.g. `[-2, -1, 0, 1, 2]` with `θ = 1e-6`) instead of
+returning NaNs.
 
 **Against the C++ code it ports.** `korzhimanov/vlasov-solver`, built from its
 repository, on a case its uniform momentum grid can afford: `a₀ = 2`, 4 n_c,
@@ -807,14 +820,14 @@ and the electron density profiles at 67 fs on top of each other over four
 decades.
 
 **Convergence.** At `a₀ = 20` and ξ = 0.972 the transmittance is 0.748, 0.695
-and 0.701 at 4, 2 and 1 nm; 0.721, 0.695 and 0.690 with the momentum cells
-doubled, as set and halved (order 2.50, so 0.0057 of Richardson error in the
+and 0.702 at 4, 2 and 1 nm; 0.722, 0.695 and 0.690 with the momentum cells
+doubled, as set and halved (order 2.52, so 0.0058 of Richardson error in the
 reference); 0.696 at half the time step; and 0.706 with the cubic-spline scheme
 for PFC. The 4 nm run is off because its foil arrives at the pulse twice as hot
 and 8 nm wider, the unresolved sheath's heating above; 2 and 1 nm, whose foils
-arrive within 10% of each other, differ by 0.0067. The sequence in Δx is not
+arrive within 10% of each other, differ by 0.0069. The sequence in Δx is not
 monotonic, so it is not extrapolated: the transparency study quotes the 1 nm
-value with the four differences in quadrature, T = 0.701 ± 0.014. These runs
+value with the four differences in quadrature, T = 0.702 ± 0.014. These runs
 take hours and are the study's own, not the
 test suite's, which pins the budget at 4 nm.
 

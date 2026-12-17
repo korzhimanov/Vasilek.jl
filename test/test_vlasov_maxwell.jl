@@ -58,28 +58,82 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         @test minimum(distribution(vm, 1)) ≥ 0
     end
 
-    @testset "compact supports conserve particles in both schemes" begin
+    @testset "compact supports conserve particles at interior and domain boundaries" begin
+        function free_run(scheme, q, cell, pcell)
+            dx, dt = 0.1, 0.08
+            pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+            f = zeros(4, 51); f[pcell, cell] = 1
+            s = Species(:e; charge = q, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
+            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                               source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                               plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
+                               chunks = 1)
+            sp = only(vm.species)
+            N0 = sum(density(vm, 1))*dx
+            step!(vm)
+            return vm, sp, N0
+        end
+        gm1(u) = u/(1 + sqrt(1 + u))
         for scheme in (PFCScheme(), SplineScheme())
             for q in (0.0, 1.0)
-                dx, dt = 0.1, 0.08
-                pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
-                f = zeros(4, 51); f[4, 26] = 1
-                s = Species(:e; charge = q, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
-                vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
-                                   source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
-                                   plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
-                                   chunks = 1)
-                sp = only(vm.species)
-                N0 = sum(density(vm, 1))*dx
-                step!(vm)
-                N = sum(density(vm, 1))*dx
+                vm, sp, N0 = free_run(scheme, q, 26, 4)
+                N = sum(density(vm, 1))*vm.Δx
                 @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-13
                 if q == 0
                     @test sum(density(vm, 1)) ≈ 1.0 atol = 1e-12
                     @test sp.lost_x == 0 && sp.lost_p == 0 && sp.flushed == 0
                 end
             end
+            # Vacuum beyond both domain ends: incoming flux must be zero,
+            # outgoing flux is counted with its energy.
+            for (cell, pcell) in ((1, 4), (51, 1), (1, 1), (51, 4))
+                vm, sp, N0 = free_run(scheme, 0.0, cell, pcell)
+                N = sum(density(vm, 1))*vm.Δx
+                @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-13
+                inflow = (cell == 1 && pcell == 4) || (cell == 51 && pcell == 1)
+                if inflow
+                    @test sp.lost_x == 0 && sp.lost_x_energy == 0
+                else
+                    pc = pcell == 1 ? -1.5 : 1.5   # cell centres at ±1.5
+                    @test sp.lost_x > 0
+                    @test sp.lost_x_energy ≈ sp.lost_x*gm1(pc^2) rtol = 1e-12
+                end
+                @test sp.lost_p == 0 && sp.flushed == 0
+            end
         end
+    end
+
+    @testset "a folded backtrace is split into ordered substeps" begin
+        function fold_vm(; chunks = 1)
+            dx, dt = 0.1, 0.09
+            pe = collect(-12.0:0.05:12.0)
+            pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+            f = zeros(length(pe) - 1, 1); f[findfirst(==(8.15), pe), 1] = 1
+            s = Species(:e; charge = 1.0, mass = 1.0, edges = pe, f)
+            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                               source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                               plasma_cells = 21:21, species = [s], cut = 0.0, chunks)
+            sp = only(vm.species)
+            sp.A2 .= [0.0, 100.0]
+            vm.ex .= 0.0
+            return vm, sp
+        end
+        vm, sp = fold_vm()
+        iΔx = 10.0
+        # The original one-step feet are not ordered: both p = -1.6 and
+        # p = 3.7 map into the support near p = 8.15. The bound triggers two
+        # substeps, whose feet are ordered on the grid.
+        @test VMM._pstep_count(sp, 0.09, iΔx) == 2
+        feet = [VMM._foot(sp, e, 0.0, 0.0, 100.0, 0.045, iΔx) for e in eachindex(sp.pe)]
+        @test issorted(feet)
+        N0 = sum(density(vm, 1))*vm.Δx
+        VMM.psweep!(vm, sp, 0.09)
+        @test sum(density(vm, 1))*vm.Δx + sp.lost_p ≈ N0 atol = 1e-13
+        # It is the two substeps of the same sweep.
+        vm2, sp2 = fold_vm()
+        VMM.psweep!(vm2, sp2, 0.045)
+        VMM.psweep!(vm2, sp2, 0.045)
+        @test sp.f == sp2.f
     end
 
     @testset "momentum-end losses limit Gauss's law" begin
@@ -99,42 +153,83 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         @test 0 < r ≤ sp.lost_p + sp.flushed + 1e-14
     end
 
-    @testset "the momentum backtrace is second order for nonuniform a" begin
-        # Two opposite species on a plateau, with a spatially varying a: the
-        # integral over 0 ≤ p ≤ 1 in the central cell stays 1. An Euler foot
-        # halves this error per halving of Δt; a second-order foot does not.
-        function plateau(n)
-            dx, dt = 0.1, 0.04/n
+    @testset "the momentum backtrace is second order" begin
+        # The single-edge backtrace against an RK4 reference trajectory for
+        # the frozen force dp/dt = F(p), over a fixed interval T.
+        gm1(u) = u/(1 + sqrt(1 + u))
+        F(p, E, A2l, A2r, iΔx) = E - (gm1(p*p + A2r) - gm1(p*p + A2l))*iΔx
+        function reference(p0, T, E, A2l, A2r, iΔx; n = 4000)
+            h = -T/n
+            q = p0
+            for _ in 1:n
+                k1 = F(q, E, A2l, A2r, iΔx)
+                k2 = F(q + h/2*k1, E, A2l, A2r, iΔx)
+                k3 = F(q + h/2*k2, E, A2l, A2r, iΔx)
+                k4 = F(q + h*k3, E, A2l, A2r, iΔx)
+                q += h*(k1 + 2k2 + 2k3 + k4)/6
+            end
+            return q
+        end
+        E, A2l, A2r, iΔx, p0, T = 0.2, 0.1, 1.3, 10.0, 1.0, 0.2
+        ref = reference(p0, T, E, A2l, A2r, iΔx)
+        err(m) = begin
+            q = p0
+            for _ in 1:m
+                q = VMM._foot_at(q, E, A2l, A2r, T/m, iΔx)
+            end
+            abs(q - ref)
+        end
+        e5, e10, e20 = err(5), err(10), err(20)
+        println("  backtrace errors: ", e5, ", ", e10, ", ", e20)
+        @test e5 > 1e-4
+        @test e5/e10 > 3.5
+        @test e10/e20 > 3.5
+    end
+
+    @testset "full-step refinement on a nonuniform plateau" begin
+        # Jointly refine Δx, Δp and Δt on the plateau with nonuniform a. The
+        # momentum backtrace is second order, but the full step's error falls
+        # only about first order here (measured orders 0.82 and 0.72), because
+        # the x flux is explicit from the step's start; the docstring states
+        # this qualification rather than claiming second order for the step.
+        function plateau_grid(r)
+            T, nsteps = 0.1, 8r
+            dx, dt = 0.1/r, T/nsteps
+            Nc = 61r
+            k0 = 20r + 1
+            N = k0 + Nc + 20
             pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
-            pe = collect(-4.0:0.005:4.0)
-            f = Float64.(abs.(pe[1:end-1] .+ 0.0025) .< 2.5) *
-                Float64.(abs.((1:61) .- 31) .< 16)'
+            dp = 0.005/r
+            pe = collect(-4.0:dp:4.0)
+            pc = pe[1:end-1] .+ dp/2
+            fx = [(2.0 + (c - 1)*dx >= 3.5 - 1e-12 && 2.0 + c*dx <= 6.6 + 1e-12) ? 1.0 : 0.0
+                  for c in 1:Nc]
+            f = Float64.(abs.(pc) .< 2.5) * fx'
             s = Species(:e; charge = 1.0, mass = 1.0, edges = pe, f)
-            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N, x_min = 0.0, pml,
                                source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
-                               plasma_cells = 21:81,
+                               plasma_cells = k0:k0+Nc-1,
                                species = [s, Species(:b; charge = -1.0, mass = 1.0,
                                                      edges = pe, f)],
                                cut = 0.0, chunks = 1)
-            vm.a .= [1 + tanh(i - 31.5) for i in 1:62]
-            for _ in 1:n
+            faces = [2.0 + (e - 1)*dx for e in 1:Nc+1]
+            vm.a .= [1 + tanh((x - 5.05)/0.1) for x in faces]
+            cols = [c for c in 1:Nc
+                    if 2.0 + (c - 1)*dx >= 5.0 - 1e-12 && 2.0 + c*dx <= 5.1 + 1e-12]
+            j = [j for j in 1:length(pe)-1
+                 if pe[j] >= -1e-12 && pe[j+1] <= 1 + 1e-12]
+            for _ in 1:nsteps
                 step!(vm)
             end
-            # the feet in the central cell remain ordered
-            sp = vm.species[1]
-            c = 31
-            E = sp.κ*(vm.ex[c] + vm.ex[c+1])/2
-            feet = [VMM._foot(sp, e, E, sp.A2[c], sp.A2[c+1], dt, 1/dx)
-                    for e in 1:length(sp.pe)]
-            @test issorted(feet)
-            return sum(distribution(vm, 1)[801:1000, c])*0.005
+            return sum(distribution(vm, 1)[j, cols])/length(cols)*dp
         end
-        e1, e2, e4 = plateau(1), plateau(2), plateau(4)
-        println("  nonuniform-a plateau: errors ", abs(e1 - 1), ", ", abs(e2 - 1),
-                ", ", abs(e4 - 1))
-        @test abs(e1 - 1) > 1e-4                     # 1.9e-3
-        @test abs(e2 - 1) < abs(e1 - 1)/3            # 3.4e-4, ratio 5.6
-        @test abs(e4 - 1) < abs(e2 - 1)/3            # 2.4e-5, ratio 14
+        e1, e2, e4 = abs(plateau_grid(1) - 1), abs(plateau_grid(2) - 1),
+                     abs(plateau_grid(4) - 1)
+        println("  plateau grid refinement errors: ", e1, ", ", e2, ", ", e4,
+                "; orders ", log2(e1/e2), ", ", log2(e2/e4))
+        @test e1 > 1e-4
+        @test e1/e2 > 1.3
+        @test e2/e4 > 1.3
     end
 
     # Bit for bit, the tallies of what left the grid included: the default
@@ -293,19 +388,19 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
             end
 
             @testset "nonlinear budget closes" begin
-                # a₀ = 20, ξ = 0.972 at 4 nm: balance 0.99960, residual −4.1e-4
-                # (2 nm: 1.00012, 1.2e-4). Ions leave the momentum grid's ends
-                # (their lost_p is 2.85 at 4 nm), so the Gauss residual is not
-                # round-off: 0.15 of max Eₓ at 4 nm, measured, not asserted
-                # away.
+                # a₀ = 20, ξ = 0.972 at 4 nm with the wide ion grid: balance
+                # 1.00011, residual +9.6e-5, ion momentum-end loss 0, Gauss
+                # residual 4.1e-10 of max Eₓ.
                 n = foil_transmission(; dx_nm = 4.0)
                 println("  a₀ = 20, ξ = 0.972, 4 nm: T = ", n.T, " R = ", n.R, ", balance ", n.balance,
-                        ", residual ", n.residual, ", Gauss residual ", n.gauss_rel, " of max Eₓ")
+                        ", residual ", n.residual, ", Gauss residual ", n.gauss_rel,
+                        ", ion lost_p fraction ", n.lost_p_frac[2])
                 @test abs(n.balance - 1) < 5e-3
                 @test abs(n.residual) < 5e-3
                 @test n.vm.species[1].lost_p == 0
-                @test 0 < n.gauss_rel < 0.2                 # 0.150
-                @test 0.7 < n.T < 0.8                       # 0.7483
+                @test n.lost_p_frac[2] < 1e-4              # measured 0
+                @test n.gauss_rel < 1e-8                   # measured 4.1e-10
+                @test 0.7 < n.T < 0.8                      # 0.7480
             end
         end
     end

@@ -54,7 +54,9 @@ gaussian_pulse(t; a0, τp, cep = 0.0) =
 A run of step 10: a plane laser pulse entering at `x_um[1]`, a foil of
 thickness `l_nm` at `x ∈ [0, l]` with electrons at `n0` and fully ionised ions
 of charge `Zi` and mass `mi` at `n0/Zi`, both Maxwellian, `f` kept on
-`plasma_um`, absorbing layers `pml_um` thick outside `x_um`.
+`plasma_um`, absorbing layers `pml_um` thick outside `x_um`. The default ion
+momentum grid reaches `[-0.15, 0.25] mᵢc`, wide enough that the nonlinear run
+loses no ion through its ends; `[-0.03, 0.08]` lost 62% of them.
 
 The foil's areal density is exact: a cell the surface cuts holds the fraction
 of it inside. `Δt` divides 0.1 fs exactly (`steps_per_tenth_fs`, by default the
@@ -107,7 +109,7 @@ function laser_foil(; a0 = 20.0, ξ = 0.972, l_star_nm = 90.0, n0 = 40.0,
         if ions
             θi = Ti_eV/(MEC2_EV*mi)
             pth = sqrt(θi)
-            ig = merge((pmin = -0.03, pmax = 0.08, Δp = pth/4, core = 10pth, ratio = 1.05,
+            ig = merge((pmin = -0.15, pmax = 0.25, Δp = pth/4, core = 10pth, ratio = 1.05,
                         Δpmax = 1e-3), ion_grid)
             ei = momentum_edges(; ig...)
             fi = maxwellian(ei, θi; n = n0/Zi)
@@ -401,8 +403,9 @@ The nonlinear run of step 10 to `t2`: `T`, `R` and `A = 1 − T − R` measured 
 [`energy_account`](@ref) over `W_inc`: `balance`, the field, kinetic, lost and
 outgoing energy together, and `residual`, their sum less what came in through
 the left probe. `gauss` is [`gauss_residual`](@ref) at the end and `gauss_rel`
-its ratio to `max|Eₓ|`. `W_inc` is taken from a vacuum run on the same grid
-unless given. Keywords go to [`laser_foil`](@ref).
+its ratio to `max|Eₓ|`, and `lost_p_frac` is the fraction of each species'
+initial number that crossed the momentum grid's ends. `W_inc` is taken from a
+vacuum run on the same grid unless given. Keywords go to [`laser_foil`](@ref).
 """
 function foil_transmission(; a0 = 20.0, ξ = 0.972, dx_nm = 2.0, t2 = 110.4, W_inc = nothing,
                            kw...)
@@ -414,6 +417,7 @@ function foil_transmission(; a0 = 20.0, ξ = 0.972, dx_nm = 2.0, t2 = 110.4, W_i
         W_inc = window_integral(F.^2, mv, -20.0, -1.0)
     end
     vm, meta = laser_foil(; a0, ξ, dx_nm, kw...)
+    N0 = [sum(VlasovMaxwell1D1P.density(vm, i))*vm.Δx for i in eachindex(vm.species)]
     for _ in 1:steps_to(meta, t2)
         step!(vm)
     end
@@ -425,6 +429,7 @@ function foil_transmission(; a0 = 20.0, ξ = 0.972, dx_nm = 2.0, t2 = 110.4, W_i
                acc.out_right)/W_inc
     gauss = gauss_residual(vm)
     emax = maximum(abs, vm.ex)
+    lost_p_frac = [vm.species[i].lost_p/N0[i] for i in eachindex(vm.species)]
     return (; T, R, A = 1 - T - R, balance, residual = acc.residual/W_inc, acc, W_inc, vm, meta,
-            gauss, gauss_rel = emax > 0 ? gauss/emax : zero(gauss))
+            gauss, gauss_rel = emax > 0 ? gauss/emax : zero(gauss), lost_p_frac)
 end

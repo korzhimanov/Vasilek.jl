@@ -78,11 +78,12 @@ savefig(fig, joinpath(here, "laser-foil-fresnel.png"));
 # edge. The budget between the two probes — the transverse field, the
 # longitudinal one, the particles' kinetic energy, what the particles carried
 # out of the grid of `f` and what the field carried out of the box — has to
-# add up to what came in. At 4 nm, which this script runs, and at the 2 nm of
-# the reference run, it does to 0.3% and 0.13%.
+# add up to what came in. At 4 nm, which this script runs with the wide ion
+# momentum grid, the balance is 1.00011 (residual 9.6e-5); at 2 nm it is
+# 1.00051 (residual 5.1e-4).
 
 n = foil_transmission(; dx_nm = 4.0)
-@printf "Δx = 4 nm: T = %.4f R = %.4f A = %.4f, balance %.5f, residual %.2e, Gauss residual %.2e of max Eₓ\n" n.T n.R n.A n.balance n.residual n.gauss_rel
+@printf "Δx = 4 nm: T = %.4f R = %.4f A = %.4f, balance %.5f, residual %.2e, Gauss residual %.2e of max Eₓ, ion loss %.2e\n" n.T n.R n.A n.balance n.residual n.gauss_rel n.lost_p_frac[2]
 
 # The convergence of the transmittance in Δx, Δp, Δt and the scheme takes
 # hours, and is the step-10 runner's: `docs/src/verification.md` gives the

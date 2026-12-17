@@ -33,10 +33,11 @@ time `1/ω₀`, length `c/ω₀`, fields `mₑcω₀/e`, densities `n_c`.
   Filbet, Sonnendrücker and Bertrand (2001), the displacement being under half a
   cell; in `p`, where one step moves `f` by tens of the finest cells, the same
   reconstruction integrated from the foot of each edge's characteristic, a
-  conservative semi-Lagrangian step with a second-order backward
-  characteristic and no Courant limit ([`psweep!`](@ref)). Both are positive,
-  and conserve the number of particles to round-off apart from what crosses
-  the ends of the grid, which is counted.
+  conservative semi-Lagrangian step with a second-order explicit-midpoint
+  backtrace, substepped until the feet are certified ordered, and no Courant
+  limit ([`psweep!`](@ref)). Both are positive, and conserve the number of
+  particles to round-off apart from what crosses the ends of the grid, which is
+  counted.
 * The longitudinal field is advanced by the charge each `x` sweep moves across
   each face, so that Gauss's law holds to round-off through the `x` sweep if
   it held at the start, charge leaving the plasma's grid included: it stays
@@ -45,8 +46,13 @@ time `1/ω₀`, length `c/ω₀`, fields `mₑcω₀/e`, densities `n_c`.
   particles crossing the momentum grid's ends leave a charge residual without
   changing `Eₓ`, measured by [`gauss_residual`](@ref).
 * A step is `X(Δt/2) P(Δt) X(Δt/2)` with `a` frozen at the half step,
-  `a^{n+1/2} = a^{n-1/2} − Δt E_y^n`, which is second order in time. The
-  transverse current is the mean of the currents before and after `P`.
+  `a^{n+1/2} = a^{n-1/2} − Δt E_y^n`; the splitting is symmetric. The momentum
+  foot is second order in time, but the whole step is not established second
+  order for spatially varying `a`: on the plateau test its error falls about
+  first order under joint refinement of `Δx`, `Δp` and `Δt`, and in `Δt` at
+  fixed grids, because the `x` flux is evaluated explicitly from the start of
+  the step. The transverse current is the mean of the currents before and after
+  `P`.
 
 # Splitting a relativistic flow
 
@@ -750,48 +756,114 @@ at every momentum edge of every cell, `Eₓ` the mean of the cell's two faces.
 Conservative semi-Lagrangian: the new average of a cell is the mass between
 the feet of its two edges, the mass below a foot being the cumulative mass up
 to its cell less the reconstruction's mass above it in the cell. The foot is
-the second-order backtrace `p - F Δt + F ∂ₚF Δt²/2`; the sweep refuses feet
-that are not ordered. No Courant limit, so the finest cells may move by many
-widths; what passes the ends of the grid is counted. Only the edges whose feet
-bracket the column's support are visited, found by bisection, the feet being
-monotone in the edge. Values below `cut` are flushed and counted. The current's
-sums `w` are taken before and after.
+the second-order explicit midpoint `p - Δt F(p - Δt F(p)/2)`; a step whose
+force gradient is not certified small enough for ordered feet is split into
+substeps, and the sweep still refuses unordered feet. No Courant limit, so the
+finest cells may move by many widths; what passes the ends of the grid is
+counted. Only the edges whose feet bracket the column's support are visited,
+found by bisection, the feet being monotone in the edge. Values below `cut` are
+flushed and counted. The current's sums `w` are taken before and after.
 """
 function psweep!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, Δt) where {T}
     s.wlo, s.whi = s.lo, s.hi
     s.lo > s.hi && return nothing
     iΔx = 1/vm.Δx
-    _chunked(s.lo:s.hi, vm.chunks) do k, r
-        buf = vm.bufs[k]
-        @inbounds for c in r
-            _pcolumn!(vm.scheme, buf, s, vm.ex, c, T(Δt), iΔx, vm.Δx)
-        end
-    end
     n = ε = fl = zero(T)
-    @inbounds for c in s.lo:s.hi
-        n += s.pacc[1, c]; ε += s.pacc[2, c]; fl += s.pacc[3, c]
+    m = _pstep_count(s, T(Δt), iΔx)
+    if m == 1
+        _chunked(s.lo:s.hi, vm.chunks) do k, r
+            buf = vm.bufs[k]
+            @inbounds for c in r
+                _pcolumn!(vm.scheme, buf, s, vm.ex, c, T(Δt), iΔx, vm.Δx, true)
+            end
+        end
+        @inbounds for c in s.lo:s.hi
+            n += s.pacc[1, c]; ε += s.pacc[2, c]; fl += s.pacc[3, c]
+        end
+        s.lost_p += n
+        s.lost_p_energy += ε
+        s.flushed += fl
+        _swap!(s, s.lo, s.hi)
+        return nothing
+    end
+    # A folded characteristic map: substep P until the feet are ordered by
+    # the bound below. w holds the sum of the distributions before and after
+    # the whole P step, so the substeps leave it alone and it gets the final
+    # distribution's sums added at the end.
+    lo0, hi0 = s.lo, s.hi
+    @inbounds for c in lo0:hi0
+        col = c + 2
+        wl, wr = _wsum_f(s, col, s.jlo[col], s.jhi[col], s.A2[c], s.A2[c+1])
+        s.w[1, c], s.w[2, c] = wl, wr
+    end
+    h = T(Δt)/m
+    for _ in 1:m
+        s.lo > s.hi && break
+        lo, hi = s.lo, s.hi
+        _chunked(lo:hi, vm.chunks) do k, r
+            buf = vm.bufs[k]
+            @inbounds for c in r
+                _pcolumn!(vm.scheme, buf, s, vm.ex, c, h, iΔx, vm.Δx, false)
+            end
+        end
+        @inbounds for c in lo:hi
+            n += s.pacc[1, c]; ε += s.pacc[2, c]; fl += s.pacc[3, c]
+        end
+        _swap!(s, lo, hi)
+    end
+    @inbounds for c in lo0:hi0
+        col = c + 2
+        wl, wr = _wsum_f(s, col, s.jlo[col], s.jhi[col], s.A2[c], s.A2[c+1])
+        s.w[1, c] += wl
+        s.w[2, c] += wr
     end
     s.lost_p += n
     s.lost_p_energy += ε
     s.flushed += fl
-    _swap!(s, s.lo, s.hi)
     return nothing
 end
 
-# The foot of momentum edge `e` of cell `c` (faces `c`, `c + 1`), by the
-# second-order backward characteristic `p - F Δt + F ∂ₚF Δt²/2` of
-# `dp/dt = F`, with `F = E - ∂ₓγ` frozen at the step's start.
-@inline function _foot(s, e, E, A2l, A2r, Δt, iΔx)
-    @inbounds begin
-        p = s.pe[e]
-        p2 = s.pe2[e]
-        gl = _γm1(p2 + A2l)
-        gr = _γm1(p2 + A2r)
-        F = E - (gr - gl)*iΔx
-        Fp = -iΔx*p*(1/(1 + gr) - 1/(1 + gl))
-        return p - Δt*F + (Δt*Δt/2)*Fp*F
+# The distribution's own sum `Σ f Δp/γ` towards the two faces of cell `c`.
+@inline function _wsum_f(s::SpeciesState{T}, col, lo, hi, A2l, A2r) where {T}
+    f = s.f
+    wl = wr = zero(T)
+    @inbounds @simd for j in lo:hi
+        μ = f[j, col]*s.Δp[j]
+        wl += μ/(1 + _γm1(s.pc2[j] + A2l))
+        wr += μ/(1 + _γm1(s.pc2[j] + A2r))
     end
+    return wl, wr
 end
+
+# Number of substeps of P(Δt) needed before the explicit-midpoint foot map is
+# certified monotone. Its derivative `1 - Δt F'(q)(1 - Δt F'(p)/2)` is positive
+# whenever `Δt max|F'| < √3 - 1`; here `max|F'|` is bounded by
+# `|A2r - A2l|/(Δx √A (√A + √B))`, `A = 1 + max(A2l, A2r)`, `B = 1 + min(...)`,
+# and a substep must keep the product at most 1/2.
+function _pstep_count(s::SpeciesState{T}, Δt, iΔx) where {T}
+    M = zero(T)
+    @inbounds for c in s.lo:s.hi
+        A2l, A2r = s.A2[c], s.A2[c + 1]
+        A = 1 + max(A2l, A2r)
+        B = 1 + min(A2l, A2r)
+        g = iΔx*(A - B)/(sqrt(A)*(sqrt(A) + sqrt(B)))
+        g > M && (M = g)
+    end
+    return max(1, ceil(Int, M*abs(Δt)/(T(0.5))))
+end
+
+# The foot of `p` by the second-order explicit midpoint
+# `p - Δt F(p - Δt F(p)/2)` of `dp/dt = F`, with `F = E - ∂ₓγ` frozen.
+@inline function _foot_at(p, E, A2l, A2r, Δt, iΔx)
+    F = E - (_γm1(p*p + A2r) - _γm1(p*p + A2l))*iΔx
+    pm = p - (Δt/2)*F
+    Fm = E - (_γm1(pm*pm + A2r) - _γm1(pm*pm + A2l))*iΔx
+    return p - Δt*Fm
+end
+
+# The foot of momentum edge `e` of cell `c` (faces `c`, `c + 1`).
+@inline _foot(s, e, E, A2l, A2r, Δt, iΔx) =
+    @inbounds _foot_at(s.pe[e], E, A2l, A2r, Δt, iΔx)
 
 # The edges `ea:eb` whose feet bracket `pe[jlo]` and `pe[jhi+1]`: `ea` the last
 # with its foot at or below the first, or 1; `eb` the first at or above the
@@ -844,14 +916,14 @@ end
 # The momentum sweep of column `c`, either scheme: the mass below each foot
 # that falls inside the support is the scheme's (`_mass_below`), below it 0
 # and above it the column's total, the column being zero outside its support.
-function _pcolumn!(scheme, buf, s::SpeciesState{T}, ex, c, Δt, iΔx, Δx) where {T}
+function _pcolumn!(scheme, buf, s::SpeciesState{T}, ex, c, Δt, iΔx, Δx, setw = true) where {T}
     f, g = s.f, s.g
     col = c + 2
     jlo, jhi = s.jlo[col], s.jhi[col]
     np = length(s.pc)
     A2l, A2r = s.A2[c], s.A2[c+1]
     if jlo > jhi
-        s.w[1, c] = s.w[2, c] = zero(T)
+        setw && (s.w[1, c] = s.w[2, c] = zero(T))
         s.pacc[1, c] = s.pacc[2, c] = s.pacc[3, c] = zero(T)
         _clear_outside!(g, col, s.gjlo[col], s.gjhi[col], 1, 0)
         s.gjlo[col], s.gjhi[col] = np + 1, 0
@@ -892,7 +964,7 @@ function _pcolumn!(scheme, buf, s::SpeciesState{T}, ex, c, Δt, iΔx, Δx) where
             M[e] = _mass_below(scheme, buf, s, col, foot, kk)
         end
     end
-    _pwrite!(s, M, total, c, ea, eb, jlo, jhi, A2l, A2r, Δx, _positive(scheme))
+    _pwrite!(s, M, total, c, ea, eb, jlo, jhi, A2l, A2r, Δx, _positive(scheme), setw)
     return nothing
 end
 
@@ -923,7 +995,7 @@ end
 # what left through the momentum ends, `M[ea]` below `pe[1]` and
 # `total − M[eb]` above `pe[end]`.
 @inline function _pwrite!(s::SpeciesState{T}, M, total, c, ea, eb, jlo, jhi, A2l, A2r,
-                          Δx, positive) where {T}
+                          Δx, positive, setw = true) where {T}
     g, iΔp = s.g, s.iΔp
     col = c + 2
     cut = s.cut
@@ -940,7 +1012,7 @@ end
     _clear_outside!(g, col, s.gjlo[col], s.gjhi[col], ea, eb - 1)
     lo, hi = _trim(g, col, ea, eb - 1)
     s.gjlo[col], s.gjhi[col] = lo, hi
-    s.w[1, c], s.w[2, c] = _wsums(s, col, jlo, jhi, lo, hi, A2l, A2r)
+    setw && ((s.w[1, c], s.w[2, c]) = _wsums(s, col, jlo, jhi, lo, hi, A2l, A2r))
     below, above = M[ea], total - M[eb]
     # their energy at the grid's end cells, where f is a tail if anything, with
     # γ the mean of the two faces' as everywhere else
@@ -1117,14 +1189,17 @@ function _xsweep_spline!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, h) where {T}
                 # At the outer faces of the active interval the far side is
                 # not updated, so a spline's ringing there would create or
                 # destroy particles: hold the flux at zero on the artificial
-                # support boundaries. The domain's own ends keep their flux,
-                # which is counted as lost below.
+                # support boundaries. At the domain's own ends the spline may
+                # not carry particles in from vacuum either: clamp incoming
+                # flux to zero, leaving outgoing flux to be counted as lost.
                 if c1 > 1
                     M[1] = zero(T)
                 end
                 if c2 < Nc
                     M[c2 - c1 + 2] = zero(T)
                 end
+                M[1] = min(M[1], zero(T))
+                M[c2 - c1 + 2] = max(M[c2 - c1 + 2], zero(T))
                 for c in c1:c2
                     g[j, c + 2] = f[j, c + 2] + (M[c - c1 + 1] - M[c - c1 + 2])/Δx
                 end
