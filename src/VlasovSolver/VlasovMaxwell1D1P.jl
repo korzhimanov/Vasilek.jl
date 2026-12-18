@@ -270,6 +270,8 @@ mutable struct SpeciesState{T<:AbstractFloat}
     const A2::Vector{T}
     const w::Matrix{T}
     const pacc::Matrix{T}    # [lost_p, lost_p_energy, flushed] of each cell's last p sweep
+    const xbudget_l::Vector{T}   # remaining outflow mass budget per momentum row
+    const xbudget_r::Vector{T}   # at the left and right physical ends
     lo::Int
     hi::Int
     glo::Int
@@ -388,7 +390,7 @@ function VlasovMaxwell(; Δx, Δt, N, x_min, pml::PML, source, plasma_cells::Abs
     for s in species
         size(s.f, 2) == Nc || throw(DimensionMismatch(
             "species $(s.name) has $(size(s.f, 2)) space cells, the plasma $Nc"))
-        push!(sp, _species_state(T, s, Nc, cut))
+        push!(sp, _species_state(T, s, Nc, cut, T(Δx)))
     end
     np = maximum(length(s.pc) for s in sp; init = 3)
     bufs = [ChunkBuffers{T}(np, Nc + 1) for _ in 1:chunks]
@@ -401,7 +403,7 @@ function VlasovMaxwell(; Δx, Δt, N, x_min, pml::PML, source, plasma_cells::Abs
     return vm
 end
 
-function _species_state(::Type{T}, s::Species, Nc, cut) where {T}
+function _species_state(::Type{T}, s::Species, Nc, cut, Δx) where {T}
     pe = Vector{T}(s.edges)
     Δp = diff(pe)
     pc = (pe[1:end-1] .+ pe[2:end])./2
@@ -432,10 +434,12 @@ function _species_state(::Type{T}, s::Species, Nc, cut) where {T}
     # edge the cell that straddles 0 would move both ways, which is refused
     k0 = findfirst(iszero, pe)
     k0 === nothing && throw(ArgumentError("species $(s.name): the momentum grid needs an edge at 0"))
+    budget_l = [max(f[j, 3]*Δx, zero(T)) for j in 1:np]
+    budget_r = [max(f[j, Nc + 2]*Δx, zero(T)) for j in 1:np]
     return SpeciesState{T}(s.name, q, m, q/m, pe, pc, Δp, 1 ./ Δp, pe.^2, pc.^2, ξ, r3, r2p, r2m, k0,
         fmax, T(cut)*fmax, f, zeros(T, np, Nc + 4), jlo, jhi, fill(np + 1, Nc + 4),
-        zeros(Int, Nc + 4), zeros(T, Nc + 1), zeros(T, 2, Nc), zeros(T, 3, Nc), lo, hi,
-        1, 0, 1, 0,
+        zeros(Int, Nc + 4), zeros(T, Nc + 1), zeros(T, 2, Nc), zeros(T, 3, Nc),
+        budget_l, budget_r, lo, hi, 1, 0, 1, 0,
         zero(T), zero(T), zero(T), zero(T), zero(T))
 end
 
@@ -1191,24 +1195,54 @@ function _xsweep_spline!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, h) where {T}
                 # destroy particles: hold the flux at zero on the artificial
                 # support boundaries. At a physical end the flux of an incoming
                 # characteristic is zero by direction, whatever sign the spline
-                # returns; an outgoing flux is bounded by the positive content
-                # of the boundary cell, so spline ringing cannot remove more
-                # particles than are there.
+                # returns. Outgoing flux draws on a local per-row budget: the
+                # boundary cell's initial positive content plus positive upwind
+                # inflow through its interior face, capped by the remaining row
+                # mass. A spent budget is not reopened by ringing, so a packet
+                # farther inside cannot fund outflow before it arrives.
                 lasti = c2 - c1 + 2
-                avail = max(C[nknot], zero(T))
                 if c1 > 1
                     M[1] = zero(T)
                 elseif j >= s.j0
                     M[1] = zero(T)                       # right-moving: inflow from left vacuum
                 else
-                    M[1] = -min(max(-M[1], zero(T)), avail)
+                    # Local mass budget: the boundary cell's initial positive
+                    # content plus positive upwind inflow through its
+                    # interior face, less what has already left.
+                    avail = min(max(s.xbudget_l[j], zero(T)), max(C[nknot], zero(T)))
+                    out = min(max(-M[1], zero(T)), avail)
+                    M[1] = -out
+                    s.xbudget_l[j] = avail - out
+                    if c1 < c2 && f[j, 4] > zero(T) &&
+                       (s.xbudget_l[j] > zero(T) || iszero(f[j, c1 + 2]))
+                        # Replenish only while the boundary cell is still
+                        # empty or its budget is live; ringing in a spent
+                        # boundary cell must not reopen the budget.
+                        A2i = s.A2[2]
+                        vi = (_γm1(s.pe2[j+1] + A2i) - _γm1(s.pe2[j] + A2i))*s.iΔp[j]
+                        ci = vi*h/Δx
+                        s.xbudget_l[j] += max(-ci, zero(T))*f[j, 4]*Δx
+                    end
                 end
                 if c2 < Nc
                     M[lasti] = zero(T)
                 elseif j < s.j0
                     M[lasti] = zero(T)                   # left-moving: inflow from right vacuum
                 else
-                    M[lasti] = min(max(M[lasti], zero(T)), avail)
+                    avail = min(max(s.xbudget_r[j], zero(T)), max(C[nknot], zero(T)))
+                    out = min(max(M[lasti], zero(T)), avail)
+                    M[lasti] = out
+                    s.xbudget_r[j] = avail - out
+                    if c1 < c2 && f[j, Nc + 1] > zero(T) &&
+                       (s.xbudget_r[j] > zero(T) || iszero(f[j, c2 + 2]))
+                        # Replenish only while the boundary cell is still
+                        # empty or its budget is live; ringing in a spent
+                        # boundary cell must not reopen the budget.
+                        A2i = s.A2[Nc]
+                        vi = (_γm1(s.pe2[j+1] + A2i) - _γm1(s.pe2[j] + A2i))*s.iΔp[j]
+                        ci = vi*h/Δx
+                        s.xbudget_r[j] += max(ci, zero(T))*f[j, Nc + 1]*Δx
+                    end
                 end
                 for c in c1:c2
                     g[j, c + 2] = f[j, c + 2] + (M[c - c1 + 1] - M[c - c1 + 2])/Δx

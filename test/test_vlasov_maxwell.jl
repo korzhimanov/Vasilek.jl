@@ -116,6 +116,64 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         end
     end
 
+    @testset "a distant packet does not fund boundary outflow" begin
+        function two_packets(scheme, right, remote)
+            dx, dt = 0.1, 0.08
+            pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+            j, c, near = right ? (4, 51, 40:51) : (1, 1, 1:12)
+            f = zeros(4, 51)
+            f[j, c] = 1
+            f[j, 26] = remote
+            s = Species(:e; charge = 0.0, mass = 1.0, edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
+            vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                               source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                               plasma_cells = 21:71, species = [s], scheme, cut = 0.0)
+            for _ in 1:10
+                step!(vm)
+            end
+            sp = only(vm.species)
+            n = density(vm, 1)
+            return (; lost = sp.lost_x/dx, remaining = sum(n), near_count = sum(n[near]),
+                    lost_energy = sp.lost_x_energy)
+        end
+        E_near = 0.1*(sqrt(1 + 1.5^2) - 1)
+        for scheme in (PFCScheme(), SplineScheme()), right in (false, true)
+            a = two_packets(scheme, right, 0.0)
+            b = two_packets(scheme, right, 0.02)
+            @test 0 < a.lost ≤ 1 + 1e-12
+            @test 0 < a.lost_energy ≤ E_near*(1 + 1e-12)
+            @test b.lost ≈ a.lost atol = 1e-12
+            @test b.lost_energy ≈ a.lost_energy atol = 1e-14
+            @test b.remaining ≈ 0.02 + a.remaining atol = 1e-10
+        end
+        # A packet that starts two cells inside and reaches the end later
+        # still leaves within its own particle and energy totals.
+        for scheme in (PFCScheme(), SplineScheme())
+            for (cell, pcell) in ((3, 1), (49, 4))
+                dx, dt = 0.1, 0.08
+                pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
+                f = zeros(4, 51); f[pcell, cell] = 1
+                s = Species(:e; charge = 0.0, mass = 1.0,
+                            edges = [-2.0, -1.0, 0.0, 1.0, 2.0], f)
+                vm = VlasovMaxwell(; Δx = dx, Δt = dt, N = 100, x_min = 0.0, pml,
+                                   source = (y = (t, x) -> 0.0, z = (t, x) -> 0.0),
+                                   plasma_cells = 21:71, species = [s], scheme, cut = 0.0)
+                sp = only(vm.species)
+                N0 = sum(density(vm, 1))*dx
+                E0 = kinetic_energy(vm)
+                for _ in 1:30
+                    step!(vm)
+                end
+                N = sum(density(vm, 1))*dx
+                @test N + sp.lost_x + sp.lost_p + sp.flushed ≈ N0 atol = 1e-12*N0
+                @test 0 ≤ sp.lost_x ≤ N0*(1 + 1e-12)
+                @test 0 ≤ sp.lost_x_energy ≤ E0*(1 + 1e-12)
+                @test N ≥ -1e-12*N0
+                @test kinetic_energy(vm) ≥ -1e-12*E0
+            end
+        end
+    end
+
     @testset "a folded backtrace is split into ordered substeps" begin
         function fold_vm(; chunks = 1)
             dx, dt = 0.1, 0.09

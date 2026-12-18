@@ -72,11 +72,12 @@ guide `docs/src/migration-0.2.md`, or a test.
   `gauss_residual`; the verification foil runs use an ion grid wide enough for no ion loss).
   The `p` backtrace is second-order explicit midpoint, substepped when folded feet cannot be
   certified ordered; the full step is not claimed second order for nonuniform `a`. A spline's
-  support boundaries and physical ends admit no inflow, and outgoing flux is bounded by the
-  row's available particles and energy; an under-resolved `maxwellian` grid throws. Verification
-  page, "The relativistic laser and foil". A step allocates nothing on one thread at the default
-  `chunks` and gives the same bits at any number of chunks, either scheme.
-  `test/test_allocations.jl`, `test/test_vlasov_maxwell.jl`.
+  support boundaries and physical ends admit no inflow, and its outgoing flux is bounded by a
+  local per-row budget of boundary-cell mass and interior-face inflow, so a distant packet cannot
+  fund it; an under-resolved `maxwellian` grid throws. Verification page, "The relativistic
+  laser and foil". A step allocates nothing on one thread at the default `chunks` and gives the
+  same bits at any number of chunks, either scheme. `test/test_allocations.jl`,
+  `test/test_vlasov_maxwell.jl`.
 - **`CLAUDE.md` and a SessionStart hook for Claude Code cloud sessions**: the
   commands and the rules for changes; `.claude/hooks/session-start.sh` installs
   the latest Julia through `juliaup` and instantiates every environment.
