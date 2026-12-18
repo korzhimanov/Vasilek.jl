@@ -20,11 +20,13 @@ include(joinpath("BoltzmannSolver", "Collisions.jl"))
 include(joinpath("VlasovSolver", "StrangSplitting.jl"))
 
 include(joinpath("VlasovSolver", "VlasovPoisson1D1V.jl"))
+include(joinpath("VlasovSolver", "VlasovMaxwell1D1P.jl"))
 
 using .Grids: AbstractGrid1D, UniformGrid, NonUniformGrid
 using .Advection
 using .Collisions
 using .VlasovPoisson1D1V: vlasov_poisson
+using .VlasovMaxwell1D1P: VlasovMaxwell, Species, momentum_edges, maxwellian
 
 export AbstractAdvection1D, advect!, workspace,
        Upwind, LaxWendroff, Godunov, SemiLagrangian, PFC, PFCNonUniform, OnGrid,
@@ -32,6 +34,7 @@ export AbstractAdvection1D, advect!, workspace,
        LinearSpline, QuadraticSpline, CubicSpline,
        AbstractGrid1D, UniformGrid, NonUniformGrid,
        AbstractCollisionOperator, collide!, BGK,
-       vlasov_poisson
+       vlasov_poisson,
+       VlasovMaxwell1D1P, VlasovMaxwell, Species, momentum_edges, maxwellian
 
 end  # module Vasilek

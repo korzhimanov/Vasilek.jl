@@ -65,6 +65,16 @@ guide `docs/src/migration-0.2.md`, or a test.
 - **Grids are types, in `Vasilek.Grids`**: `UniformGrid`, `NonUniformGrid`, and `grid(z)`,
   the one place a vector of nodes is classified; the driver, `OnGrid` and `make_poisson`
   dispatch on them, and a range keeps its step. `test/test_grids.jl`; driver notes, "Grids".
+- **`VlasovMaxwell`, relativistic 1D1P Vlasov-Maxwell** for any number of species with the
+  transverse canonical momentum conserved, the laser through `Yee1D`, `Eₓ` by Ampère from
+  the face fluxes, so Gauss's law holds to round-off while the momentum sweeps conserve each
+  column's charge (charge removed at the momentum ends or by `cut` leaves a residual,
+  `gauss_residual`; the verification foil runs use an ion grid wide enough for no ion loss).
+  The `p` backtrace is second-order explicit midpoint, substepped when folded feet cannot be
+  certified ordered; the full step is not claimed second order for nonuniform `a`. An
+  under-resolved `maxwellian` grid throws. Verification page, "The relativistic laser and
+  foil". A step allocates nothing on one thread at the default `chunks` and gives the same
+  bits at any number of chunks. `test/test_allocations.jl`, `test/test_vlasov_maxwell.jl`.
 - **`CLAUDE.md` and a SessionStart hook for Claude Code cloud sessions**: the
   commands and the rules for changes; `.claude/hooks/session-start.sh` installs
   the latest Julia through `juliaup` and instantiates every environment.
@@ -376,6 +386,9 @@ guide `docs/src/migration-0.2.md`, or a test.
 
 ### Fixed
 
+- **`PFCNonUniform`'s limiter keeps a slope's sign in a cell past `fmin` or `fmax`**, where
+  it turned the slope towards the neighbour the cell should fall to; unchecked, a peak over
+  `fmax` now steps as with `fmax` at the peak. `test/test_contracts.jl`.
 - **A range's lazy collision grid checks every converted node in `T`**: the second node is
   checked too, so a range that collapses there falls back to `grid(r)`.
   `test/test_grids.jl`.
