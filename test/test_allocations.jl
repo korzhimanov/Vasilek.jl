@@ -2,7 +2,7 @@ using Vasilek
 using Vasilek.Grids: grid
 using Vasilek.Collisions: Landau1P, collide!
 using Vasilek: PoissonFourier1D, FDTD1D
-using Vasilek.VlasovMaxwell1D1P: step!, PFCScheme, SplineScheme
+using Vasilek.VlasovMaxwell1D1P: step!, PFCScheme
 
 """
 Allocation gate.
@@ -213,8 +213,8 @@ end
     # The Vlasov–Maxwell step, at its default number of chunks, which is four a
     # thread: on one thread they run one after another and the step allocates
     # nothing; on more, spawning the tasks allocates, and the serial path,
-    # `chunks = 1`, is held instead. Both schemes, both in Float64 and Float32,
-    # with the laser through the plasma so that every branch has run.
+    # `chunks = 1`, is held instead. Float64 and Float32, with the laser through
+    # the plasma so that every branch has run.
     @testset "VlasovMaxwell step allocates nothing" begin
         function vm_bytes(::Type{T}, scheme, chunks) where {T}
             Δx = T(2π/200); Δt = T(0.9)*Δx
@@ -233,9 +233,9 @@ end
             return @allocated step!(vm)
         end
         chunks = Threads.nthreads() == 1 ? 4 : 1
-        for T in (Float64, Float32), scheme in (PFCScheme(), SplineScheme())
-            bytes = vm_bytes(T, scheme, chunks)
-            println("  ", rpad("VlasovMaxwell $scheme $T", 32), "chunks = $chunks: ", bytes)
+        for T in (Float64, Float32)
+            bytes = vm_bytes(T, PFCScheme(), chunks)
+            println("  ", rpad("VlasovMaxwell $T", 32), "chunks = $chunks: ", bytes)
             @test bytes == 0
         end
     end

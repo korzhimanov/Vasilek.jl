@@ -69,7 +69,7 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                                   plasma_cells = 21:71, species = [s], scheme, cut = 0.0,
                                   chunks = 1)
         end
-        for scheme in (PFCScheme(), SplineScheme())
+        for scheme in (PFCScheme(),)
             for q in (0.0, 1.0)
                 vm = free_vm(scheme, q, 26, 4)
                 sp = only(vm.species)
@@ -83,10 +83,9 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                 end
             end
             # Vacuum beyond both ends. Incoming characteristics (particles moving
-            # away from the nearby domain end) must have zero flux whatever
-            # sign the spline returns; outgoing flux may not remove more mass
-            # or energy than the domain holds, and the remainder stays
-            # nonnegative to round-off.
+            # away from the nearby domain end) must have zero flux; outgoing
+            # flux may not remove more mass or energy than the domain holds,
+            # and the remainder stays nonnegative to round-off.
             for (cell, pcell) in ((1, 4), (2, 4), (50, 1), (51, 1))
                 vm = free_vm(scheme, 0.0, cell, pcell)
                 sp = only(vm.species)
@@ -137,7 +136,7 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
                     lost_energy = sp.lost_x_energy)
         end
         E_near = 0.1*(sqrt(1 + 1.5^2) - 1)
-        for scheme in (PFCScheme(), SplineScheme()), right in (false, true)
+        for scheme in (PFCScheme(),), right in (false, true)
             a = two_packets(scheme, right, 0.0)
             b = two_packets(scheme, right, 0.02)
             @test 0 < a.lost ≤ 1 + 1e-12
@@ -148,7 +147,7 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         end
         # A packet that starts two cells inside and reaches the end later
         # still leaves within its own particle and energy totals.
-        for scheme in (PFCScheme(), SplineScheme())
+        for scheme in (PFCScheme(),)
             for (cell, pcell) in ((3, 1), (49, 4))
                 dx, dt = 0.1, 0.08
                 pml = FDTD1D.PML(; N = 5, σ_max = 1.0, Δx = dx, Δt = dt)
@@ -305,7 +304,7 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
 
     # Bit for bit, the tallies of what left the grid included: the default
     # number of chunks follows the threads, and so would any difference.
-    @testset "chunks do not change the answer, $scheme" for scheme in (PFCScheme(), SplineScheme())
+    @testset "chunks do not change the answer, $scheme" for scheme in (PFCScheme(),)
         tallies(vm) = [(s.lost_x, s.lost_x_energy, s.lost_p, s.lost_p_energy, s.flushed)
                        for s in vm.species]
         a = small_foil(; a0 = 2.0, ξ = 0.3, scheme, chunks = 1)[1]
@@ -318,23 +317,6 @@ charge_density(vm) = sum(s.q .* density(vm, i) for (i, s) in enumerate(vm.specie
         @test a.mesh.ey == b.mesh.ey
         @test tallies(a) == tallies(b)
         @test any(t -> t[3] != 0 && t[5] != 0, tallies(a))    # there was something to add
-    end
-
-    @testset "the spline's momentum sweep loses nothing it holds" begin
-        # A field-free foil far from the momentum grid's ends: only the initial
-        # Maxwellian's tails, below `cut` and flushed at the first sweep, cross
-        # them (2e-21 of the electrons, 3e-18 of the ions). The spline's ringing
-        # outside a column's support was dropped and counted as lost as well:
-        # −1.9e-13 of the electrons and −8.6e-16 of the ions by 400 steps.
-        vm = small_foil(; a0 = 0.0, scheme = SplineScheme())[1]
-        N0 = [sum(density(vm, i))*vm.Δx for i in eachindex(vm.species)]
-        for _ in 1:400
-            step!(vm)
-        end
-        for (i, s) in enumerate(vm.species)
-            @test 0 ≤ s.lost_p < 1e-16*N0[i]
-            @test s.lost_p_energy ≥ 0
-        end
     end
 
     @testset "the plasma and the probes are placed where the budget holds" begin

@@ -719,12 +719,11 @@ extended block, and the allocations in `test/test_allocations.jl`.
 | the momentum backtrace is second order | single-edge foot against an RK4 reference over a fixed interval falls 4.1× per halving of `Δt` | 2.96e-4, 7.22e-5, 1.79e-5 at 5, 10, 20 substeps |
 | the full step is not second order on the nonuniform plateau | joint refinement of `Δx`, `Δp` and `Δt` reduces the error about first order; the docstring says so | 4.56e-4, 2.58e-4, 1.56e-4, orders 0.82, 0.72 |
 | a folded backtrace is substepped | the folded force case is split into ordered substeps and equals two half steps | `_pstep_count = 2`; masses agree to round-off |
-| a compact support conserves its particles | both schemes keep an interior cell; at both domain ends incoming characteristics lose nothing over 10 steps and outgoing loss stays within the initial particles and kinetic energy with nonnegative remainder | 1.0 to round-off; incoming `lost_x = 0`; outgoing `lost_x = N0`, `lost_x_energy = E0` |
-| a distant packet does not fund boundary outflow | near packet at 1 ← or 51 → and a 0.02 packet at cell 26: lost `x` and energy match the near packet alone and the remote packet stays | both schemes: lost matches near total, `lost_x_energy = E_near`; remote remaining 0.02 |
+| a compact support conserves its particles | the interior cell and all four incoming boundary configurations lose nothing over 10 steps; outgoing loss stays within the initial particles and kinetic energy with nonnegative remainder | 1.0 to round-off; incoming `lost_x = 0`; outgoing `lost_x = N0`, `lost_x_energy = E0` |
+| a distant packet does not fund boundary outflow | near packet at 1 ← or 51 → and a 0.02 packet at cell 26: lost `x` and energy match the near packet alone and the remote packet stays | PFC: lost matches near total, `lost_x_energy = E_near`; remote remaining 0.02 |
 | a cold Maxwellian on an under-resolved grid | refused with `ArgumentError` instead of returning NaNs | `[-2, -1, 0, 1, 2]`, `θ = 1e-6` |
 | a Coulomb explosion | energy within 1e-3 while the field falls to 0.41 of the start | −1.4e-4 |
-| the step | allocates nothing at the default chunks on one thread; Float32 data run in Float32; chunks leave the answer and the tallies of what left to the bit, PFC and spline | 0 bytes; 2e-6 mass drift in Float32 |
-| what leaves through the momentum ends | the spline's ringing outside a column's support is not counted as lost | 2e-21 of the electrons and 3e-18 of the ions, the initial tails, against −1.9e-13 and −8.6e-16 before |
+| the step | allocates nothing at the default chunks on one thread; Float32 data run in Float32; chunks leave the answer and the tallies of what left to the bit | 0 bytes; 2e-6 mass drift in Float32 |
 
 **The pulse in vacuum.** `Yee1D`'s one-way source launches minus the function it
 is given, 1.2 cells ahead of it and 1.1e-4 low in amplitude, at 400 cells per
@@ -768,8 +767,8 @@ the transverse field, `Eₓ`, the particles' kinetic energy, what they carried o
 of the grid of `f` and what the field carried out of the box add up to what came
 in through the left probe to 0.01% at 4 nm (0.05% at 2 nm, 0.07% at 1 nm), and
 what came in is the vacuum run's incident energy to 5e-6. Across the convergence
-runs of the step-10 series with PFC the balance spans 0.99982 to 1.00276; the
-cubic-spline variant closes it to 0.06%. The splitting of a relativistic Vlasov–Maxwell
+runs of the step-10 series with PFC the balance spans 0.99982 to 1.00276. The
+splitting of a relativistic Vlasov–Maxwell
 system was found unstable by Huot et al. (J. Comput. Phys. 185, 512, 2003); the
 conservative form here, whose two sub-flows' compressions cancel on the grid,
 shows no sign of it in these runs.
@@ -785,14 +784,14 @@ checks it is bounded by that removed charge. With the ion momentum grid
 `[-0.03, 0.08] mᵢc` the nonlinear foil run lost 62% of its ions (`lost_p` =
 2.85 at 4 nm) and had `gauss_rel` = 0.150. The verification runs use
 `[-0.15, 0.25] mᵢc`: no ion crosses the momentum ends (`lost_p_frac` = 0) and
-`gauss_rel` is 4.1e-10, 4.7e-10 and 4.2e-10 at 4, 2 and 1 nm (7.7e-10 for the
-spline scheme at 2 nm); the 4 nm transmittance moves by about 3e-4.
+`gauss_rel` is 4.1e-10, 4.7e-10 and 4.2e-10 at 4, 2 and 1 nm; the 4 nm
+transmittance moves by about 3e-4.
 `foil_transmission` returns `gauss`, `gauss_rel` and `lost_p_frac`; the study
 prints them, and the extended test bounds the ion loss fraction (< 1e-4) and
 `gauss_rel` (< 1e-8) from above, accepting zero. Global loss counters close the
 energy budget but do not restore local charge continuity.
 
-**The momentum backtrace and the spline.** The `p` sweep traces each edge's
+**The momentum backtrace.** The `p` sweep traces each edge's
 foot by the second-order explicit midpoint `p - Δt F(p - Δt F(p)/2)`. Tested
 separately against an RK4 reference trajectory ("the momentum backtrace is
 second order"), its error over a fixed interval falls 4.1× per halving of
@@ -804,24 +803,9 @@ second order for spatially varying `a`: on the plateau refined jointly in `Δx`,
 `Δp` and `Δt`, the errors at 1, 2 and 4 resolutions are 4.56e-4, 2.58e-4 and
 1.56e-4, orders 0.82 and 0.72, and fixed-grid refinement in `Δt` also falls
 about first order after the sign change, because the `x` flux is evaluated
-explicitly from the step's start. The cubic-spline `x` sweep holds the flux
-zero at the artificial boundaries of its active support interval. At a physical
-end the flux of an incoming characteristic is zero by direction, whatever sign
-the spline returns. Outgoing flux is limited by a local per-row budget: the
-boundary cell's initial positive content plus positive upwind inflow through
-its interior face, capped by the remaining row mass, less what has already
-left. The compact-support test runs 10 steps in both schemes: particles at
-1 →, 2 →, 50 ← and 51 ← never lose a particle or energy; starting at 1 ← or
-51 → the losses stay at or below the initial particles and kinetic energy, and
-the remaining count stays nonnegative to round-off (Spline reports
-`lost_x = N0`, `lost_x_energy = E0` at steps 3 and 10, with the negative
-ringing cells still present, as documented for the non-positive scheme). With a
-second packet of 0.02 at cell 26, ten steps (at most eight cells of travel) lose
-exactly the near packet's `lost_x` and `lost_x_energy` in both schemes and the
-remote packet remains; a packet starting two cells inside that reaches the end
-later also leaves within its own totals. `maxwellian` refuses a grid that does
-not resolve the thermal width near `p = 0` (`ArgumentError`, e.g. `[-2, -1, 0,
-1, 2]` with `θ = 1e-6`) instead of returning NaNs.
+explicitly from the step's start. `maxwellian` refuses a grid that does not
+resolve the thermal width near `p = 0` (`ArgumentError`, e.g. `[-2, -1, 0, 1,
+2]` with `θ = 1e-6`) instead of returning NaNs.
 
 **Against the C++ code it ports.** `korzhimanov/vlasov-solver`, built from its
 repository, on a case its uniform momentum grid can afford: `a₀ = 2`, 4 n_c,
@@ -833,14 +817,13 @@ decades.
 **Convergence.** At `a₀ = 20` and ξ = 0.972 the transmittance is 0.748, 0.695
 and 0.702 at 4, 2 and 1 nm; 0.722, 0.695 and 0.690 with the momentum cells
 doubled, as set and halved (order 2.52, so 0.0058 of Richardson error in the
-reference); 0.696 at half the time step; and 0.706 with the cubic-spline scheme
-for PFC. The 4 nm run is off because its foil arrives at the pulse twice as hot
-and 8 nm wider, the unresolved sheath's heating above; 2 and 1 nm, whose foils
-arrive within 10% of each other, differ by 0.0069. The sequence in Δx is not
-monotonic, so it is not extrapolated: the transparency study quotes the 1 nm
-value with the four differences in quadrature, T = 0.702 ± 0.014. These runs
-take hours and are the study's own, not the
-test suite's, which pins the budget at 4 nm.
+reference); 0.696 at half the time step. The 4 nm run is off because its foil
+arrives at the pulse twice as hot and 8 nm wider, the unresolved sheath's
+heating above; 2 and 1 nm, whose foils arrive within 10% of each other, differ
+by 0.0069. The sequence in Δx is not monotonic, so it is not extrapolated: the
+transparency study quotes the 1 nm value with the three differences in
+quadrature, T = 0.702 ± 0.009. These runs take hours and are the study's own,
+not the test suite's, which pins the budget at 4 nm.
 
 ### The scheme comparison
 

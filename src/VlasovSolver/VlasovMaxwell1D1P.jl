@@ -89,7 +89,7 @@ module VlasovMaxwell1D1P
 using ..FDTD1D: YeeMesh1D, Yee1D, PML, advance!
 using ..Advection: slope_limit, _nu_ϵ⁺, _nu_ϵ⁻
 
-export Species, momentum_edges, maxwellian, VlasovMaxwell, PFCScheme, SplineScheme,
+export Species, momentum_edges, maxwellian, VlasovMaxwell, PFCScheme,
        step!, density, density!, distribution, support, kinetic_energy, field_energy,
        longitudinal_energy, node_x, cell_x, plasma_nodes, energy_account, gauss_residual
 
@@ -210,16 +210,6 @@ The positive, flux-conservative reconstruction in both directions (default).
 """
 struct PFCScheme end
 
-"""
-    SplineScheme()
-
-The cubic-spline semi-Lagrangian step in both directions, in conservative
-form: the primitive `∫f` is interpolated by a cubic spline with zero slope at
-the ends and differenced between the feet of the characteristics. Third order,
-not positive. For comparison with [`PFCScheme`](@ref).
-"""
-struct SplineScheme end
-
 # ------------------------------------------------------------------ state
 
 """
@@ -270,8 +260,6 @@ mutable struct SpeciesState{T<:AbstractFloat}
     const A2::Vector{T}
     const w::Matrix{T}
     const pacc::Matrix{T}    # [lost_p, lost_p_energy, flushed] of each cell's last p sweep
-    const xbudget_l::Vector{T}   # remaining outflow mass budget per momentum row
-    const xbudget_r::Vector{T}   # at the left and right physical ends
     lo::Int
     hi::Int
     glo::Int
@@ -290,10 +278,7 @@ struct ChunkBuffers{T<:AbstractFloat}
     Φb::Vector{T}
     C::Vector{T}
     M::Vector{T}
-    y2::Vector{T}
     tmp::Vector{T}
-    tmp2::Vector{T}
-    xpiv::Vector{T}
     acc::Vector{T}       # what left through the left end of x, its energy; the right end
     rng::Vector{Int}     # the rows Φa and Φb hold: (alo, ahi, blo, bhi)
 end
@@ -301,14 +286,8 @@ end
 function ChunkBuffers{T}(np, nf) where {T}
     L = max(np, nf) + 5
     return ChunkBuffers{T}(zeros(T, np + 1), zeros(T, np + 1), zeros(T, L), zeros(T, L),
-                           zeros(T, L), zeros(T, L), zeros(T, L), zeros(T, L),
-                           zeros(T, 4), [1, 0, 1, 0])
+                           zeros(T, L), zeros(T, 4), [1, 0, 1, 0])
 end
-
-# The rows of the spline sweep in `x` go in blocks of this many, whose sums
-# through each face are added in the blocks' order: the same however the
-# blocks are shared among the threads.
-const XBLOCK = 16
 
 """
     VlasovMaxwell(; Δx, Δt, N, x_min, pml, source, plasma_cells, species,
@@ -353,8 +332,6 @@ mutable struct VlasovMaxwell{T<:AbstractFloat, OP<:Yee1D, S}
     const hprev::Vector{T}
     const chunks::Int
     const bufs::Vector{ChunkBuffers{T}}
-    const xflux::Matrix{T}   # SplineScheme: [face, block] the charge through it, per block of rows
-    const xlost::Matrix{T}   # and [the two ends' particles and energy, block]
     const kL::Int
     const kR::Int
     n::Int
@@ -390,20 +367,19 @@ function VlasovMaxwell(; Δx, Δt, N, x_min, pml::PML, source, plasma_cells::Abs
     for s in species
         size(s.f, 2) == Nc || throw(DimensionMismatch(
             "species $(s.name) has $(size(s.f, 2)) space cells, the plasma $Nc"))
-        push!(sp, _species_state(T, s, Nc, cut, T(Δx)))
+        push!(sp, _species_state(T, s, Nc, cut))
     end
     np = maximum(length(s.pc) for s in sp; init = 3)
     bufs = [ChunkBuffers{T}(np, Nc + 1) for _ in 1:chunks]
-    nblk = scheme isa SplineScheme ? cld(np, XBLOCK) : 0
     vm = VlasovMaxwell{T, typeof(op), typeof(scheme)}(mesh, op, scheme, T(Δx), T(Δt), T(x_min),
             k0, Nc, sp, zeros(T, Nc + 1), zeros(T, Nc + 1), zeros(T, N + 1), zeros(T, N + 1),
-            zeros(T, N), chunks, bufs, zeros(T, Nc + 1, nblk), zeros(T, 4, nblk), kL, kR, 0,
+            zeros(T, N), chunks, bufs, kL, kR, 0,
             zero(T), zero(T), zero(T), zero(T))
     _gauss!(vm)
     return vm
 end
 
-function _species_state(::Type{T}, s::Species, Nc, cut, Δx) where {T}
+function _species_state(::Type{T}, s::Species, Nc, cut) where {T}
     pe = Vector{T}(s.edges)
     Δp = diff(pe)
     pc = (pe[1:end-1] .+ pe[2:end])./2
@@ -434,12 +410,10 @@ function _species_state(::Type{T}, s::Species, Nc, cut, Δx) where {T}
     # edge the cell that straddles 0 would move both ways, which is refused
     k0 = findfirst(iszero, pe)
     k0 === nothing && throw(ArgumentError("species $(s.name): the momentum grid needs an edge at 0"))
-    budget_l = [max(f[j, 3]*Δx, zero(T)) for j in 1:np]
-    budget_r = [max(f[j, Nc + 2]*Δx, zero(T)) for j in 1:np]
     return SpeciesState{T}(s.name, q, m, q/m, pe, pc, Δp, 1 ./ Δp, pe.^2, pc.^2, ξ, r3, r2p, r2m, k0,
         fmax, T(cut)*fmax, f, zeros(T, np, Nc + 4), jlo, jhi, fill(np + 1, Nc + 4),
-        zeros(Int, Nc + 4), zeros(T, Nc + 1), zeros(T, 2, Nc), zeros(T, 3, Nc),
-        budget_l, budget_r, lo, hi, 1, 0, 1, 0,
+        zeros(Int, Nc + 4), zeros(T, Nc + 1), zeros(T, 2, Nc), zeros(T, 3, Nc), lo, hi,
+        1, 0, 1, 0,
         zero(T), zero(T), zero(T), zero(T), zero(T))
 end
 
@@ -973,7 +947,6 @@ function _pcolumn!(scheme, buf, s::SpeciesState{T}, ex, c, Δt, iΔx, Δx, setw 
 end
 
 _positive(::PFCScheme) = true
-_positive(::SplineScheme) = false
 
 _prepare!(::PFCScheme, buf, s, jlo, jhi, total) = nothing
 
@@ -1066,217 +1039,6 @@ function _probe!(vm::VlasovMaxwell{T}) where {T}
     E = ey[k]
     B = (hz[k-1] + hz[k] + hp[k-1] + hp[k])/4
     vm.out_right += E*B*vm.Δt
-    return nothing
-end
-
-# ------------------------------------------------------------------ spline
-
-# Moments `y2[k1:k2]` of the clamped (zero end slope) cubic spline through
-# `(x[k], y[k])`, `k1:k2`, with spacings `h[k] = x[k+1] − x[k]`; `d` is scratch
-# for the pivots. A Thomas sweep.
-function _spline_moments!(y2, d, y, h, k1, k2)
-    @inbounds begin
-        # row k1: 2h m + h m'; interior: h₋ m₋ + 2(h₋ + h) m + h m₊; row k2: h₋ m₋ + 2h₋ m
-        hk = h[k1]
-        d[k1] = 2hk
-        y2[k1] = 6*((y[k1+1] - y[k1])/hk)
-        for k in k1+1:k2
-            h₋ = h[k-1]
-            diag = k < k2 ? 2(h₋ + h[k]) : 2h₋
-            rhs = k < k2 ? 6*((y[k+1] - y[k])/h[k] - (y[k] - y[k-1])/h₋) :
-                           -6*((y[k] - y[k-1])/h₋)
-            μ = h₋/d[k-1]
-            d[k] = diag - μ*h₋
-            y2[k] = rhs - μ*y2[k-1]
-        end
-        y2[k2] /= d[k2]
-        for k in k2-1:-1:k1
-            y2[k] = (y2[k] - h[k]*y2[k+1])/d[k]
-        end
-    end
-    return y2
-end
-
-# The spline at `x` in the interval `[xk, xk + hk]`.
-@inline function _spline_at(x, xk, hk, yk, yk1, mk, mk1)
-    A = (xk + hk - x)/hk
-    B = 1 - A
-    return A*yk + B*yk1 + ((A*A*A - A)*mk + (B*B*B - B)*mk1)*(hk*hk)/6
-end
-
-# The spline sweep in momentum: the primitive over the support and eight cells
-# either side, where it is flat, splined; the mass below a foot inside the
-# support is the spline there. Outside it the column is zero, and the feet
-# there take 0 and the total rather than the spline's ringing, which would
-# otherwise be dropped from the column and counted as lost.
-function _prepare!(::SplineScheme, buf, s::SpeciesState{T}, jlo, jhi, total) where {T}
-    np = length(s.pc)
-    C = buf.C
-    k1, k2 = max(1, jlo - 8), min(np + 1, jhi + 9)
-    @inbounds for k in k1:jlo-1
-        C[k] = zero(T)
-    end
-    @inbounds for k in jhi+2:k2
-        C[k] = total
-    end
-    _spline_moments!(buf.y2, buf.tmp, C, s.Δp, k1, k2)
-    return nothing
-end
-
-@inline _mass_below(::SplineScheme, buf, s, col, foot, kk) =
-    @inbounds _spline_at(foot, s.pe[kk], s.Δp[kk], buf.C[kk], buf.C[kk+1], buf.y2[kk],
-                         buf.y2[kk+1])
-
-xsweep!(vm::VlasovMaxwell{T, OP, SplineScheme}, s::SpeciesState, h) where {T, OP} =
-    _xsweep_spline!(vm, s, h)
-
-# The spline sweep in `x`, row by row: each momentum row of the cells the
-# species may reach, with two empty cells either side, is gathered, its
-# primitive splined, and differenced between the feet of the faces. The rows go
-# in blocks of `XBLOCK`, and the charge each block moves through each face is
-# added to `Eₓ` in the blocks' order, so the answer does not depend on the
-# number of chunks.
-# The union of the supports of cells `c1:c2`.
-function _rows(s::SpeciesState, c1, c2)
-    lo, hi = length(s.pc) + 1, 0
-    @inbounds for c in c1:c2
-        lo, hi = _union(lo, hi, s.jlo[c+2], s.jhi[c+2])
-    end
-    return lo, hi
-end
-
-function _xsweep_spline!(vm::VlasovMaxwell{T}, s::SpeciesState{T}, h) where {T}
-    s.lo > s.hi && return nothing
-    Nc = vm.Nc
-    np = length(s.pc)
-    c1, c2 = max(s.lo - 1, 1), min(s.hi + 1, Nc)
-    g1, g2 = c1 - 2, c2 + 2           # the gathered cells; ghosts are empty
-    ncell = g2 - g1 + 1
-    nknot = ncell + 1
-    f, g, Δp = s.f, s.g, s.Δp
-    Δx = vm.Δx
-    rlo, rhi = _rows(s, c1 - 1, c2 + 1)   # the rows any of them holds
-    for c in c1:c2
-        col = c + 2
-        _clear_outside!(g, col, s.gjlo[col], s.gjhi[col], rlo, rhi)
-    end
-    for b in vm.bufs
-        fill!(view(b.xpiv, 1:nknot), Δx)
-    end
-    J, L = vm.xflux, vm.xlost
-    nb = rlo > rhi ? 0 : cld(rhi - rlo + 1, XBLOCK)
-    _chunked(1:nb, vm.chunks) do k, r
-        buf = vm.bufs[k]
-        C, M, y2, d, hx = buf.C, buf.M, buf.y2, buf.tmp, buf.xpiv
-        @inbounds for bk in r
-            for e in c1:c2+1
-                J[e, bk] = zero(T)
-            end
-            for i in 1:4
-                L[i, bk] = zero(T)
-            end
-            for j in rlo+(bk-1)*XBLOCK:min(rlo + bk*XBLOCK - 1, rhi)
-                C[1] = zero(T)
-                for i in 1:ncell
-                    C[i+1] = C[i] + f[j, g1 + i + 1]*Δx      # the column of cell g1+i-1
-                end
-                _spline_moments!(y2, d, C, hx, 1, nknot)
-                for e in c1:c2+1
-                    A2 = s.A2[e]
-                    v = (_γm1(s.pe2[j+1] + A2) - _γm1(s.pe2[j] + A2))*s.iΔp[j]
-                    xk = (e - g1)*Δx                 # face e relative to knot 1
-                    foot = xk - v*h
-                    kk = clamp(floor(Int, foot/Δx) + 1, 1, nknot - 1)
-                    Mf = _spline_at(foot, (kk - 1)*Δx, Δx, C[kk], C[kk+1], y2[kk], y2[kk+1])
-                    M[e - c1 + 1] = C[e - g1 + 1] - Mf      # mass through face e, rightwards
-                end
-                # At the outer faces of the active interval the far side is
-                # not updated, so a spline's ringing there would create or
-                # destroy particles: hold the flux at zero on the artificial
-                # support boundaries. At a physical end the flux of an incoming
-                # characteristic is zero by direction, whatever sign the spline
-                # returns. Outgoing flux draws on a local per-row budget: the
-                # boundary cell's initial positive content plus positive upwind
-                # inflow through its interior face, capped by the remaining row
-                # mass. A spent budget is not reopened by ringing, so a packet
-                # farther inside cannot fund outflow before it arrives.
-                lasti = c2 - c1 + 2
-                if c1 > 1
-                    M[1] = zero(T)
-                elseif j >= s.j0
-                    M[1] = zero(T)                       # right-moving: inflow from left vacuum
-                else
-                    # Local mass budget: the boundary cell's initial positive
-                    # content plus positive upwind inflow through its
-                    # interior face, less what has already left.
-                    avail = min(max(s.xbudget_l[j], zero(T)), max(C[nknot], zero(T)))
-                    out = min(max(-M[1], zero(T)), avail)
-                    M[1] = -out
-                    s.xbudget_l[j] = avail - out
-                    if c1 < c2 && f[j, 4] > zero(T) &&
-                       (s.xbudget_l[j] > zero(T) || iszero(f[j, c1 + 2]))
-                        # Replenish only while the boundary cell is still
-                        # empty or its budget is live; ringing in a spent
-                        # boundary cell must not reopen the budget.
-                        A2i = s.A2[2]
-                        vi = (_γm1(s.pe2[j+1] + A2i) - _γm1(s.pe2[j] + A2i))*s.iΔp[j]
-                        ci = vi*h/Δx
-                        s.xbudget_l[j] += max(-ci, zero(T))*f[j, 4]*Δx
-                    end
-                end
-                if c2 < Nc
-                    M[lasti] = zero(T)
-                elseif j < s.j0
-                    M[lasti] = zero(T)                   # left-moving: inflow from right vacuum
-                else
-                    avail = min(max(s.xbudget_r[j], zero(T)), max(C[nknot], zero(T)))
-                    out = min(max(M[lasti], zero(T)), avail)
-                    M[lasti] = out
-                    s.xbudget_r[j] = avail - out
-                    if c1 < c2 && f[j, Nc + 1] > zero(T) &&
-                       (s.xbudget_r[j] > zero(T) || iszero(f[j, c2 + 2]))
-                        # Replenish only while the boundary cell is still
-                        # empty or its budget is live; ringing in a spent
-                        # boundary cell must not reopen the budget.
-                        A2i = s.A2[Nc]
-                        vi = (_γm1(s.pe2[j+1] + A2i) - _γm1(s.pe2[j] + A2i))*s.iΔp[j]
-                        ci = vi*h/Δx
-                        s.xbudget_r[j] += max(ci, zero(T))*f[j, Nc + 1]*Δx
-                    end
-                end
-                for c in c1:c2
-                    g[j, c + 2] = f[j, c + 2] + (M[c - c1 + 1] - M[c - c1 + 2])/Δx
-                end
-                for e in c1:c2+1
-                    Φ = M[e - c1 + 1]
-                    J[e, bk] += Φ*Δp[j]
-                    if e == 1 || e == Nc + 1
-                        i = e == 1 ? 1 : 3
-                        L[i, bk] += abs(Φ)*Δp[j]
-                        L[i+1, bk] += s.m*abs(Φ)*Δp[j]*_γm1(s.pc2[j] + s.A2[e])
-                    end
-                end
-            end
-        end
-    end
-    @inbounds for e in c1:c2+1
-        n = zero(T)
-        for bk in 1:nb
-            n += J[e, bk]
-        end
-        vm.ex[e] -= s.q*n
-    end
-    nl = εl = nr = εr = zero(T)
-    @inbounds for bk in 1:nb
-        nl += L[1, bk]; εl += L[2, bk]; nr += L[3, bk]; εr += L[4, bk]
-    end
-    s.lost_x += nl + nr
-    s.lost_x_energy += εl + εr
-    for c in c1:c2
-        col = c + 2
-        s.gjlo[col], s.gjhi[col] = _trim(g, col, rlo, rhi)
-    end
-    _swap!(s, c1, c2)
     return nothing
 end
 
